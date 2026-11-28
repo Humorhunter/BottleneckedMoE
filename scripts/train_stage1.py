@@ -18,6 +18,7 @@ from bottleneck_moe.distributed import (
     is_main_process,
 )
 from bottleneck_moe.modeling import make_causal_mask
+from bottleneck_moe.tracking import start_tracking
 
 
 def parse_args():
@@ -67,6 +68,7 @@ def main():
     device = resolve_device(args.device, local_rank)
     teacher_dtype = getattr(torch, args.dtype)
     use_moe = not args.no_moe
+    tracker = start_tracking(config=vars(args), group="BottleneckMoE", job_type="stage1")
 
     student, config, group_indices, _ = load_student(
         args.student_dir,
@@ -102,6 +104,7 @@ def main():
         seed=args.seed,
     )
 
+    log_step = 0
     for layer_idx in range(config.num_hidden_layers):
         for parameter in student.parameters():
             parameter.requires_grad_(False)
@@ -206,6 +209,15 @@ def main():
                         float(loss.detach()),
                         flush=True,
                     )
+                    tracker.log(
+                        {
+                            "loss": float(loss.detach()),
+                            "layer": layer_idx,
+                            "epoch": epoch,
+                        },
+                        step=log_step,
+                    )
+                    log_step += 1
                 global_step += 1
             if args.max_steps_per_layer is not None and global_step >= args.max_steps_per_layer:
                 break
@@ -221,6 +233,7 @@ def main():
 
     if is_main_process():
         save_student(student, config, group_indices, args.output_dir)
+    tracker.finish()
     barrier()
     destroy_distributed()
 

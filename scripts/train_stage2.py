@@ -17,6 +17,7 @@ from bottleneck_moe.distributed import (
     is_distributed,
     is_main_process,
 )
+from bottleneck_moe.tracking import start_tracking
 
 
 def parse_args():
@@ -60,6 +61,7 @@ def main():
     device = torch.device("cuda", local_rank) if torch.cuda.is_available() else torch.device("cpu")
     teacher_dtype = getattr(torch, args.dtype)
     use_moe = not args.no_moe
+    tracker = start_tracking(config=vars(args), group="BottleneckMoE", job_type="stage2")
 
     student, config, group_indices, _ = load_student(
         args.student_dir,
@@ -110,6 +112,7 @@ def main():
     )
     student.train()
     global_step = 0
+    log_step = 0
     for epoch in range(args.epochs):
         if sampler is not None:
             sampler.set_epoch(epoch)
@@ -186,6 +189,16 @@ def main():
                     float(kl_loss.detach()),
                     flush=True,
                 )
+                tracker.log(
+                    {
+                        "loss": float(loss.detach()),
+                        "lm_loss": float(student_outputs["loss"].detach()),
+                        "kl_loss": float(kl_loss.detach()),
+                        "epoch": epoch,
+                    },
+                    step=log_step,
+                )
+                log_step += 1
             global_step += 1
         if args.max_steps is not None and global_step >= args.max_steps:
             break
@@ -194,6 +207,7 @@ def main():
     if is_main_process():
         raw_model = model.module if is_distributed() else model
         save_student(raw_model, config, group_indices, args.output_dir)
+    tracker.finish()
     barrier()
     destroy_distributed()
 

@@ -32,6 +32,7 @@ from bottleneck_moe.distributed import (
     is_main_process,
 )
 from bottleneck_moe.modeling import BottleneckMoEForCausalLM
+from bottleneck_moe.tracking import start_tracking
 
 
 def parse_args():
@@ -73,6 +74,7 @@ def main():
     else:
         device = torch.device("cpu")
     dtype = getattr(torch, args.dtype)
+    tracker = start_tracking(config=vars(args), group="BottleneckMoE", job_type="prepare")
 
     tokenizer = load_tokenizer(args.teacher, trust_remote_code=args.trust_remote_code)
     teacher = AutoModelForCausalLM.from_pretrained(
@@ -162,6 +164,10 @@ def main():
             layer_stats_all.append(layer_stats.layers[0])
             if is_main_process():
                 print("layer", layer_idx, "groups", groups[0], flush=True)
+            tracker.log(
+                {"layer": layer_idx, "group_error": float(errors[0])},
+                step=layer_idx,
+            )
         stats = CalibrationStats(
             layers=layer_stats_all,
             hidden_size=config.hidden_size,
@@ -216,6 +222,16 @@ def main():
         print("intermediate_size", config.intermediate_size)
         print("num_experts", config.num_experts)
         print("group_indices", group_indices)
+        tracker.log(
+            {
+                "hidden_size": config.hidden_size,
+                "bottleneck_size": config.attention_hidden_size,
+                "intermediate_size": config.intermediate_size,
+                "num_experts": config.num_experts,
+            },
+            step=config.num_hidden_layers,
+        )
+    tracker.finish()
     barrier()
     destroy_distributed()
 

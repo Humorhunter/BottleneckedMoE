@@ -17,6 +17,7 @@ from bottleneck_moe.distributed import (
     is_distributed,
     is_main_process,
 )
+from bottleneck_moe.tracking import start_tracking
 
 
 def parse_args():
@@ -80,6 +81,7 @@ def main():
         device = torch.device("cpu")
     dtype = getattr(torch, args.dtype)
     use_moe = not args.no_moe
+    tracker = start_tracking(config=vars(args), group="BottleneckMoE", job_type="eval")
 
     tokenizer = load_tokenizer(args.teacher, trust_remote_code=args.trust_remote_code)
     dataloader, _ = build_lm_dataloader(
@@ -114,6 +116,10 @@ def main():
     )
     if is_main_process():
         print("teacher", teacher_loss, teacher_ppl, flush=True)
+        tracker.log(
+            {"teacher_loss": teacher_loss, "teacher_ppl": teacher_ppl},
+            step=0,
+        )
 
     if args.student_dir is not None:
         student, _, _, _ = load_student(
@@ -130,7 +136,12 @@ def main():
         )
         if is_main_process():
             print("student", student_loss, student_ppl, flush=True)
+            tracker.log(
+                {"student_loss": student_loss, "student_ppl": student_ppl},
+                step=1,
+            )
 
+    tracker.finish()
     destroy_distributed()
 
 

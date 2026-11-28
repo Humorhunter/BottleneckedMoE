@@ -24,6 +24,7 @@ from .modeling import (
     BottleneckMoEForCausalLM,
     BottleneckMoEModel,
 )
+from .tracking import Tracker, start_tracking
 
 __all__ = [
     "BottleneckAttention",
@@ -46,4 +47,6 @@ __all__ = [
     "load_student",
     "save_student",
     "select_group_indices",
+    "start_tracking",
+    "Tracker",
 ]
