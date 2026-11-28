@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
+activate_env
+
+ARGS=(
+    --teacher "${TEACHER}"
+    --dataset "${DATASET}"
+    --dataset-name "${DATASET_NAME}"
+    --split "${DATASET_SPLIT}"
+    --text-key "${TEXT_KEY}"
+    --output-dir "${STUDENT_DIR}"
+    --seq-len "${SEQ_LEN}"
+    --batch-size "${BATCH_SIZE}"
+    --num-workers "${NUM_WORKERS}"
+    --num-batches "${PREPARE_BATCHES}"
+    --keep-groups "${KEEP_GROUPS}"
+    --num-experts "${NUM_EXPERTS}"
+    --top-k "${TOP_K}"
+    --group-target "${GROUP_TARGET}"
+    --ridge "${RIDGE}"
+    --fit-block-batches "${FIT_BLOCK_BATCHES}"
+    --dtype "${DTYPE}"
+)
+
+if [ -n "${MAX_SAMPLES}" ]; then
+    ARGS+=(--max-samples "${MAX_SAMPLES}")
+fi
+if [ "${CLOSED_LOOP}" = "1" ]; then
+    ARGS+=(--closed-loop)
+fi
+if [ "${USE_NARROW_OPROJ}" = "1" ]; then
+    ARGS+=(--use-narrow-oproj)
+fi
+
+CUDA_VISIBLE_DEVICES="${PREPARE_GPU}" python "${REPO_ROOT}/scripts/prepare_student.py" "${ARGS[@]}" "$@"

@@ -4,12 +4,20 @@ import sys
 
 import torch
 import torch.nn.functional as F
+from torch.utils.data.distributed import DistributedSampler
 from transformers import AutoModelForCausalLM
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bottleneck_moe.compression import fit_block_projection, load_student, save_student
 from bottleneck_moe.data import build_dataloader, build_lm_dataset, load_tokenizer
+from bottleneck_moe.distributed import (
+    barrier,
+    destroy_distributed,
+    init_distributed,
+    is_distributed,
+    is_main_process,
+)
 from bottleneck_moe.modeling import make_causal_mask
 
 
@@ -41,12 +49,21 @@ def parse_args():
     parser.add_argument("--bf16", action="store_true")
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--log-every", type=int, default=10)
+    parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
+
+
+def resolve_device(device_name: str, local_rank: int) -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda", local_rank)
+    return torch.device("cpu")
 
 
 def main():
     args = parse_args()
-    device = torch.device(args.device if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(args.seed)
+    rank, world_size, local_rank = init_distributed()
+    device = resolve_device(args.device, local_rank)
     teacher_dtype = getattr(torch, args.dtype)
     use_moe = not args.no_moe
 
@@ -74,13 +91,23 @@ def main():
         text_key=args.text_key,
         max_samples=args.max_samples,
     )
+    sampler = None
+    if is_distributed():
+        sampler = DistributedSampler(
+            dataset,
+            num_replicas=world_size,
+            rank=rank,
+            shuffle=True,
+            drop_last=True,
+        )
     dataloader = build_dataloader(
         dataset,
         tokenizer,
         batch_size=args.batch_size,
-        shuffle=True,
+        shuffle=sampler is None,
         num_workers=args.num_workers,
         drop_last=True,
+        sampler=sampler,
     )
 
     for layer_idx in range(config.num_hidden_layers):
@@ -102,9 +129,17 @@ def main():
                 device,
                 ridge=args.ridge,
                 max_batches=args.fit_block_batches,
+                distributed=is_distributed(),
             )
 
-        trainable = [parameter for parameter in layer.parameters() if parameter.requires_grad]
+        train_layer = layer
+        if is_distributed():
+            ddp_kwargs = {"find_unused_parameters": not use_moe}
+            if device.type == "cuda":
+                ddp_kwargs["device_ids"] = [local_rank]
+                ddp_kwargs["output_device"] = local_rank
+            train_layer = torch.nn.parallel.DistributedDataParallel(layer, **ddp_kwargs)
+        trainable = [parameter for parameter in train_layer.parameters() if parameter.requires_grad]
         optimizer = torch.optim.AdamW(
             trainable,
             lr=args.lr,
@@ -113,6 +148,8 @@ def main():
         student.train()
         global_step = 0
         for epoch in range(args.epochs_per_layer):
+            if sampler is not None:
+                sampler.set_epoch(epoch + layer_idx * args.epochs_per_layer)
             for batch in dataloader:
                 if args.max_steps_per_layer is not None and global_step >= args.max_steps_per_layer:
                     break
@@ -149,7 +186,7 @@ def main():
                     dtype=torch.bfloat16,
                     enabled=args.bf16 and device.type == "cuda",
                 ):
-                    next_hidden, _, _, aux_losses = layer(
+                    next_hidden, _, _, aux_losses = train_layer(
                         hidden_states,
                         position_embeddings,
                         causal_mask,
@@ -165,7 +202,7 @@ def main():
                 optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
 
-                if global_step % args.log_every == 0:
+                if global_step % args.log_every == 0 and is_main_process():
                     print(
                         "layer",
                         layer_idx,
@@ -175,15 +212,25 @@ def main():
                         global_step,
                         "loss",
                         float(loss.detach()),
+                        flush=True,
                     )
                 global_step += 1
             if args.max_steps_per_layer is not None and global_step >= args.max_steps_per_layer:
                 break
 
-        save_student(student, config, group_indices, args.output_dir)
-        print("saved layer", layer_idx)
+        del train_layer
+        optimizer = None
+        torch.cuda.empty_cache()
+        barrier()
+        if is_main_process():
+            save_student(student, config, group_indices, args.output_dir)
+            print("saved layer", layer_idx, flush=True)
+        barrier()
 
-    save_student(student, config, group_indices, args.output_dir)
+    if is_main_process():
+        save_student(student, config, group_indices, args.output_dir)
+    barrier()
+    destroy_distributed()
 
 
 if __name__ == "__main__":

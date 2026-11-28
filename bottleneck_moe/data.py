@@ -99,8 +99,18 @@ def build_dataloader(
     shuffle: bool = True,
     num_workers: int = 2,
     drop_last: bool = False,
+    sampler=None,
 ) -> DataLoader:
     collate_fn = partial(collate_lm_batch, pad_token_id=tokenizer.pad_token_id or 0)
+    if sampler is not None:
+        return DataLoader(
+            dataset,
+            batch_size=batch_size,
+            sampler=sampler,
+            num_workers=num_workers,
+            collate_fn=collate_fn,
+            drop_last=drop_last,
+        )
     return DataLoader(
         dataset,
         batch_size=batch_size,

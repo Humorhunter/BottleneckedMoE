@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import torch
 
 from .config import BottleneckMoEConfig
+from .distributed import all_reduce_sum
 from .modeling import BottleneckMoEForCausalLM, make_causal_mask
 
 
@@ -345,13 +346,14 @@ def fit_block_projection(
     ridge: float = 1e-4,
     max_batches: Optional[int] = None,
     closed_loop: bool = False,
+    distributed: bool = False,
 ) -> torch.Tensor:
     was_training = student.training
     student.eval()
     hidden_size = student.config.hidden_size
     bottleneck_size = student.config.attention_hidden_size
-    gram = torch.zeros(bottleneck_size, bottleneck_size, dtype=torch.float32)
-    cross = torch.zeros(bottleneck_size, hidden_size, dtype=torch.float32)
+    gram = torch.zeros(bottleneck_size, bottleneck_size, dtype=torch.float32, device=device)
+    cross = torch.zeros(bottleneck_size, hidden_size, dtype=torch.float32, device=device)
 
     for batch_idx, batch in enumerate(dataloader):
         if max_batches is not None and batch_idx >= max_batches:
@@ -407,14 +409,18 @@ def fit_block_projection(
                 teacher_outputs.hidden_states[layer_idx + 1]
                 - teacher_outputs.hidden_states[layer_idx]
             )
-        bottleneck = bottleneck.reshape(-1, bottleneck_size).float().cpu()
-        target = target.reshape(-1, hidden_size).float().cpu()
+        bottleneck = bottleneck.reshape(-1, bottleneck_size).float()
+        target = target.reshape(-1, hidden_size).float()
         if attention_mask is not None:
-            valid_mask = attention_mask.reshape(-1).bool().cpu()
+            valid_mask = attention_mask.reshape(-1).bool()
             bottleneck = bottleneck[valid_mask]
             target = target[valid_mask]
         gram += bottleneck.T @ bottleneck
         cross += bottleneck.T @ target
+
+    if distributed:
+        all_reduce_sum(gram)
+        all_reduce_sum(cross)
 
     system = gram.clone()
     system.diagonal().add_(ridge)
@@ -437,6 +443,7 @@ def fit_all_block_projections(
     ridge: float = 1e-4,
     max_batches: Optional[int] = None,
     closed_loop: bool = False,
+    distributed: bool = False,
 ) -> None:
     for layer_idx in range(student.config.num_hidden_layers):
         fit_block_projection(
@@ -448,6 +455,7 @@ def fit_all_block_projections(
             ridge=ridge,
             max_batches=max_batches,
             closed_loop=closed_loop,
+            distributed=distributed,
         )
 
 
