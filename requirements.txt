@@ -1,0 +1,5 @@
+torch>=2.2.0
+transformers>=4.51.0
+datasets>=2.19.0
+tokenizers>=0.20.0
+tqdm>=4.66.0
