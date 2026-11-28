@@ -4,13 +4,12 @@ import sys
 
 import torch
 import torch.nn.functional as F
-from torch.utils.data.distributed import DistributedSampler
 from transformers import AutoModelForCausalLM
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bottleneck_moe.compression import fit_block_projection, load_student, save_student
-from bottleneck_moe.data import build_dataloader, build_lm_dataset, load_tokenizer
+from bottleneck_moe.data import build_lm_dataloader, load_tokenizer
 from bottleneck_moe.distributed import (
     barrier,
     destroy_distributed,
@@ -33,6 +32,7 @@ def parse_args():
     parser.add_argument("--seq-len", type=int, default=2048)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--num-workers", type=int, default=2)
+    parser.add_argument("--num-proc", type=int, default=8)
     parser.add_argument("--max-samples", type=int, default=None)
     parser.add_argument("--epochs-per-layer", type=int, default=1)
     parser.add_argument("--max-steps-per-layer", type=int, default=None)
@@ -44,6 +44,8 @@ def parse_args():
     parser.add_argument("--skip-fit-block", action="store_true")
     parser.add_argument("--train-attn", action="store_true")
     parser.add_argument("--no-moe", action="store_true")
+    parser.add_argument("--streaming", action="store_true")
+    parser.add_argument("--shuffle-buffer", type=int, default=10000)
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--dtype", type=str, default="bfloat16", choices=["float32", "bfloat16", "float16"])
     parser.add_argument("--bf16", action="store_true")
@@ -82,7 +84,7 @@ def main():
         parameter.requires_grad_(False)
 
     tokenizer = load_tokenizer(args.teacher, trust_remote_code=args.trust_remote_code)
-    dataset = build_lm_dataset(
+    dataloader, sampler = build_lm_dataloader(
         args.dataset,
         tokenizer,
         seq_len=args.seq_len,
@@ -90,24 +92,16 @@ def main():
         name=args.dataset_name,
         text_key=args.text_key,
         max_samples=args.max_samples,
-    )
-    sampler = None
-    if is_distributed():
-        sampler = DistributedSampler(
-            dataset,
-            num_replicas=world_size,
-            rank=rank,
-            shuffle=True,
-            drop_last=True,
-        )
-    dataloader = build_dataloader(
-        dataset,
-        tokenizer,
         batch_size=args.batch_size,
-        shuffle=sampler is None,
         num_workers=args.num_workers,
+        num_proc=args.num_proc,
+        shuffle=True,
         drop_last=True,
-        sampler=sampler,
+        streaming=args.streaming,
+        rank=rank,
+        world_size=world_size,
+        shuffle_buffer=args.shuffle_buffer,
+        seed=args.seed,
     )
 
     for layer_idx in range(config.num_hidden_layers):

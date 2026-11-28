@@ -4,6 +4,7 @@ from typing import Dict, List, Optional
 import torch
 
 from .compression import get_decoder_layers
+from .distributed import all_reduce_sum
 from .modeling import make_causal_mask
 
 
@@ -74,6 +75,25 @@ class CalibrationStats:
         }
         torch.save(payload, path)
 
+    def reduce(self) -> "CalibrationStats":
+        for layer in self.layers:
+            all_reduce_sum(layer.group_gram)
+            all_reduce_sum(layer.group_cross_block)
+            all_reduce_sum(layer.group_cross_attn)
+            all_reduce_sum(layer.group_cross_ffnin)
+            all_reduce_sum(layer.block_gram)
+            all_reduce_sum(layer.attn_gram)
+            all_reduce_sum(layer.ffn_out_gram)
+            all_reduce_sum(layer.ffn_out_sum)
+            count = torch.tensor(
+                [float(layer.count)],
+                dtype=torch.float32,
+                device=layer.group_gram.device,
+            )
+            all_reduce_sum(count)
+            layer.count = int(count.item())
+        return self
+
     @classmethod
     def load(cls, path: str) -> "CalibrationStats":
         payload = torch.load(path, map_location="cpu")
@@ -118,7 +138,7 @@ def collect_calibration_stats(
     num_key_value_groups = num_heads // num_kv_heads
 
     stats = [
-        LayerCalibrationStats.empty(group_size, hidden_size)
+        LayerCalibrationStats.empty(group_size, hidden_size, device=device)
         for _ in range(num_layers)
     ]
 
@@ -186,11 +206,11 @@ def collect_calibration_stats(
                     ffn_input = captured[layer_idx]["ffn_in"]
                     ffn_output = captured[layer_idx]["ffn_out"]
 
-                    group_tokens = _select_tokens(group_output, valid_mask).float().cpu()
-                    block_tokens = _select_tokens(block_target, valid_mask).float().cpu()
-                    attn_tokens = _select_tokens(attn_target, valid_mask).float().cpu()
-                    ffn_input_tokens = _select_tokens(ffn_input, valid_mask).float().cpu()
-                    ffn_output_tokens = _select_tokens(ffn_output, valid_mask).float().cpu()
+                    group_tokens = _select_tokens(group_output, valid_mask).float()
+                    block_tokens = _select_tokens(block_target, valid_mask).float()
+                    attn_tokens = _select_tokens(attn_target, valid_mask).float()
+                    ffn_input_tokens = _select_tokens(ffn_input, valid_mask).float()
+                    ffn_output_tokens = _select_tokens(ffn_output, valid_mask).float()
 
                     layer_stats = stats[layer_idx]
                     layer_stats.group_gram += group_tokens.T @ group_tokens
@@ -238,7 +258,7 @@ def collect_closed_loop_layer_stats(
     intermediate_size = config.intermediate_size
     group_size = num_heads * head_dim
     num_key_value_groups = num_heads // num_kv_heads
-    layer_stats = LayerCalibrationStats.empty(group_size, hidden_size)
+    layer_stats = LayerCalibrationStats.empty(group_size, hidden_size, device=device)
 
     teacher_base = getattr(teacher, "model", teacher)
     teacher_layer = get_decoder_layers(teacher)[layer_idx]
@@ -315,11 +335,11 @@ def collect_closed_loop_layer_stats(
                 valid_mask = None
                 if attention_mask is not None:
                     valid_mask = attention_mask.reshape(-1).bool()
-                group_tokens = _select_tokens(group_output, valid_mask).float().cpu()
-                block_tokens = _select_tokens(block_target, valid_mask).float().cpu()
-                attn_tokens = _select_tokens(attn_target, valid_mask).float().cpu()
-                ffn_input_tokens = _select_tokens(ffn_input, valid_mask).float().cpu()
-                ffn_output_tokens = _select_tokens(ffn_output, valid_mask).float().cpu()
+                group_tokens = _select_tokens(group_output, valid_mask).float()
+                block_tokens = _select_tokens(block_target, valid_mask).float()
+                attn_tokens = _select_tokens(attn_target, valid_mask).float()
+                ffn_input_tokens = _select_tokens(ffn_input, valid_mask).float()
+                ffn_output_tokens = _select_tokens(ffn_output, valid_mask).float()
 
                 layer_stats.group_gram += group_tokens.T @ group_tokens
                 layer_stats.group_cross_block += group_tokens.T @ block_tokens

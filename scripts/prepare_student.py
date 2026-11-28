@@ -23,7 +23,14 @@ from bottleneck_moe.compression import (
     save_student,
     select_group_indices,
 )
-from bottleneck_moe.data import build_dataloader, build_lm_dataset, load_tokenizer
+from bottleneck_moe.data import build_lm_dataloader, load_tokenizer
+from bottleneck_moe.distributed import (
+    barrier,
+    destroy_distributed,
+    init_distributed,
+    is_distributed,
+    is_main_process,
+)
 from bottleneck_moe.modeling import BottleneckMoEForCausalLM
 
 
@@ -37,7 +44,8 @@ def parse_args():
     parser.add_argument("--text-key", type=str, default="text")
     parser.add_argument("--seq-len", type=int, default=2048)
     parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--num-workers", type=int, default=2)
+    parser.add_argument("--num-workers", type=int, default=4)
+    parser.add_argument("--num-proc", type=int, default=8)
     parser.add_argument("--max-samples", type=int, default=None)
     parser.add_argument("--num-batches", type=int, default=64)
     parser.add_argument("--keep-groups", type=int, required=True)
@@ -49,6 +57,8 @@ def parse_args():
     parser.add_argument("--skip-fit-block", action="store_true")
     parser.add_argument("--closed-loop", action="store_true")
     parser.add_argument("--use-narrow-oproj", action="store_true")
+    parser.add_argument("--streaming", action="store_true")
+    parser.add_argument("--shuffle-buffer", type=int, default=10000)
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--dtype", type=str, default="bfloat16", choices=["float32", "bfloat16", "float16"])
     parser.add_argument("--trust-remote-code", action="store_true")
@@ -58,7 +68,11 @@ def parse_args():
 
 def main():
     args = parse_args()
-    device = torch.device(args.device if torch.cuda.is_available() else "cpu")
+    rank, world_size, local_rank = init_distributed()
+    if torch.cuda.is_available():
+        device = torch.device("cuda", local_rank)
+    else:
+        device = torch.device("cpu")
     dtype = getattr(torch, args.dtype)
 
     tokenizer = load_tokenizer(args.teacher, trust_remote_code=args.trust_remote_code)
@@ -71,7 +85,7 @@ def main():
     for parameter in teacher.parameters():
         parameter.requires_grad_(False)
 
-    dataset = build_lm_dataset(
+    dataloader, _ = build_lm_dataloader(
         args.dataset,
         tokenizer,
         seq_len=args.seq_len,
@@ -79,13 +93,15 @@ def main():
         name=args.dataset_name,
         text_key=args.text_key,
         max_samples=args.max_samples,
-    )
-    dataloader = build_dataloader(
-        dataset,
-        tokenizer,
         batch_size=args.batch_size,
-        shuffle=False,
         num_workers=args.num_workers,
+        num_proc=args.num_proc,
+        shuffle=False,
+        drop_last=True,
+        streaming=args.streaming,
+        rank=rank,
+        world_size=world_size,
+        shuffle_buffer=args.shuffle_buffer,
     )
 
     config = infer_student_config(
@@ -113,6 +129,8 @@ def main():
                 max_batches=args.num_batches,
                 device=device,
             )
+            if is_distributed():
+                layer_stats.reduce()
             groups, errors = select_group_indices(
                 layer_stats,
                 keep_groups=args.keep_groups,
@@ -127,6 +145,7 @@ def main():
                 layer_stats.layers[0],
                 config,
                 groups[0],
+                device=device,
             )
             if not args.skip_fit_block:
                 fit_block_projection(
@@ -138,11 +157,13 @@ def main():
                     ridge=args.ridge,
                     max_batches=args.fit_block_batches,
                     closed_loop=True,
+                    distributed=is_distributed(),
                 )
             group_indices.append(groups[0])
             group_errors.append(errors[0])
             layer_stats_all.append(layer_stats.layers[0])
-            print("layer", layer_idx, "groups", groups[0])
+            if is_main_process():
+                print("layer", layer_idx, "groups", groups[0], flush=True)
         stats = CalibrationStats(
             layers=layer_stats_all,
             hidden_size=config.hidden_size,
@@ -159,6 +180,8 @@ def main():
             max_batches=args.num_batches,
             device=device,
         )
+        if is_distributed():
+            stats.reduce()
         group_indices, group_errors = select_group_indices(
             stats,
             keep_groups=args.keep_groups,
@@ -166,7 +189,7 @@ def main():
             ridge=args.ridge,
             device=device,
         )
-        student = build_student_from_teacher(teacher, stats, config, group_indices)
+        student = build_student_from_teacher(teacher, stats, config, group_indices, device=device)
         student.to(device=device, dtype=torch.float32)
         if not args.skip_fit_block:
             fit_all_block_projections(
@@ -176,6 +199,7 @@ def main():
                 device,
                 ridge=args.ridge,
                 max_batches=args.fit_block_batches,
+                distributed=is_distributed(),
             )
 
     extra = {
@@ -184,15 +208,18 @@ def main():
         "teacher": args.teacher,
         "closed_loop": args.closed_loop,
     }
-    save_student(student, config, group_indices, args.output_dir, extra=extra)
-    if not args.no_save_stats:
-        stats.save(os.path.join(args.output_dir, "calibration_stats.pt"))
-
-    print("hidden_size", config.hidden_size)
-    print("bottleneck_size", config.attention_hidden_size)
-    print("intermediate_size", config.intermediate_size)
-    print("num_experts", config.num_experts)
-    print("group_indices", group_indices)
+    barrier()
+    if is_main_process():
+        save_student(student, config, group_indices, args.output_dir, extra=extra)
+        if not args.no_save_stats:
+            stats.save(os.path.join(args.output_dir, "calibration_stats.pt"))
+        print("hidden_size", config.hidden_size)
+        print("bottleneck_size", config.attention_hidden_size)
+        print("intermediate_size", config.intermediate_size)
+        print("num_experts", config.num_experts)
+        print("group_indices", group_indices)
+    barrier()
+    destroy_distributed()
 
 
 if __name__ == "__main__":

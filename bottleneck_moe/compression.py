@@ -211,6 +211,7 @@ def initialize_student_layer(
     layer_stats,
     config: BottleneckMoEConfig,
     groups: Sequence[int],
+    device: Optional[torch.device] = None,
 ) -> None:
     num_heads = stats.num_heads
     num_kv_heads = stats.num_kv_heads
@@ -291,6 +292,7 @@ def initialize_student_layer(
             stats,
             layer_stats,
             groups,
+            device=device,
         )
         student_layer.mlp.gate_proj.copy_(compressed["gate_weight"])
         student_layer.mlp.up_proj.copy_(compressed["up_weight"])
@@ -320,6 +322,7 @@ def build_student_from_teacher(
     stats,
     config: BottleneckMoEConfig,
     group_indices: Sequence[Sequence[int]],
+    device: Optional[torch.device] = None,
 ) -> BottleneckMoEForCausalLM:
     student = BottleneckMoEForCausalLM(config)
     teacher_layers = get_decoder_layers(teacher)
@@ -332,6 +335,7 @@ def build_student_from_teacher(
             stats.layers[layer_idx],
             config,
             groups,
+            device=device,
         )
     return student
 

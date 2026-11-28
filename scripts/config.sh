@@ -5,19 +5,19 @@ export SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 export PYTHONPATH="${REPO_ROOT}:${PYTHONPATH:-}"
 
-export CONDA_ENV="${CONDA_ENV:-swirl}"
-export CONDA_SH="${CONDA_SH:-/villa/huangyt24-srt/miniconda3/etc/profile.d/conda.sh}"
-
-export TEACHER="${TEACHER:-Qwen/Qwen3-0.6B}"
+export TEACHER="${TEACHER:-/home/rootroot/models/Qwen3-0.6B-Base}"
 export DATASET="${DATASET:-HuggingFaceFW/fineweb-edu}"
 export DATASET_NAME="${DATASET_NAME:-sample-10BT}"
 export DATASET_SPLIT="${DATASET_SPLIT:-train}"
 export TEXT_KEY="${TEXT_KEY:-text}"
 export MAX_SAMPLES="${MAX_SAMPLES:-}"
+export STREAMING="${STREAMING:-0}"
+export SHUFFLE_BUFFER="${SHUFFLE_BUFFER:-10000}"
 
 export SEQ_LEN="${SEQ_LEN:-2048}"
 export BATCH_SIZE="${BATCH_SIZE:-4}"
 export NUM_WORKERS="${NUM_WORKERS:-4}"
+export NUM_PROC="${NUM_PROC:-8}"
 export DTYPE="${DTYPE:-bfloat16}"
 export BF16="${BF16:-1}"
 
@@ -26,11 +26,10 @@ export NNODES="${NNODES:-1}"
 export NODE_RANK="${NODE_RANK:-0}"
 export MASTER_ADDR="${MASTER_ADDR:-127.0.0.1}"
 export MASTER_PORT="${MASTER_PORT:-29500}"
-export PREPARE_GPU="${PREPARE_GPU:-0}"
 export SEED="${SEED:-42}"
 export LOG_EVERY="${LOG_EVERY:-10}"
 
-export OUTPUT_ROOT="${OUTPUT_ROOT:-${REPO_ROOT}/outputs/qwen3_06b}"
+export OUTPUT_ROOT="${OUTPUT_ROOT:-${REPO_ROOT}/output}"
 export STUDENT_DIR="${STUDENT_DIR:-${OUTPUT_ROOT}/student}"
 export STAGE1_DIR="${STAGE1_DIR:-${OUTPUT_ROOT}/stage1}"
 export STAGE2_DIR="${STAGE2_DIR:-${OUTPUT_ROOT}/stage2}"
@@ -65,11 +64,3 @@ export STAGE2_BETA="${STAGE2_BETA:-0.1}"
 export STAGE2_HIDDEN_DECAY="${STAGE2_HIDDEN_DECAY:-1.0}"
 
 export EVAL_MAX_BATCHES="${EVAL_MAX_BATCHES:-}"
-
-activate_env() {
-    if [ -n "${CONDA_SH:-}" ] && [ -f "${CONDA_SH}" ]; then
-        # shellcheck disable=SC1090
-        source "${CONDA_SH}"
-        conda activate "${CONDA_ENV}"
-    fi
-}

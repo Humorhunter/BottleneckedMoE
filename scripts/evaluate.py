@@ -9,7 +9,14 @@ from transformers import AutoModelForCausalLM
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bottleneck_moe.compression import load_student
-from bottleneck_moe.data import build_dataloader, build_lm_dataset, load_tokenizer
+from bottleneck_moe.data import build_lm_dataloader, load_tokenizer
+from bottleneck_moe.distributed import (
+    all_reduce_sum,
+    destroy_distributed,
+    init_distributed,
+    is_distributed,
+    is_main_process,
+)
 
 
 def parse_args():
@@ -22,9 +29,12 @@ def parse_args():
     parser.add_argument("--text-key", type=str, default="text")
     parser.add_argument("--seq-len", type=int, default=2048)
     parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--num-workers", type=int, default=2)
+    parser.add_argument("--num-workers", type=int, default=4)
+    parser.add_argument("--num-proc", type=int, default=8)
     parser.add_argument("--max-samples", type=int, default=None)
     parser.add_argument("--max-batches", type=int, default=None)
+    parser.add_argument("--streaming", action="store_true")
+    parser.add_argument("--shuffle-buffer", type=int, default=10000)
     parser.add_argument("--no-moe", action="store_true")
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--dtype", type=str, default="bfloat16", choices=["float32", "bfloat16", "float16"])
@@ -35,8 +45,8 @@ def parse_args():
 @torch.no_grad()
 def evaluate(model, dataloader, device, use_moe, max_batches=None):
     model.eval()
-    total_loss = 0.0
-    total_tokens = 0
+    total_loss = torch.zeros(1, device=device, dtype=torch.float64)
+    total_tokens = torch.zeros(1, device=device, dtype=torch.float64)
     for batch_idx, batch in enumerate(dataloader):
         if max_batches is not None and batch_idx >= max_batches:
             break
@@ -55,18 +65,25 @@ def evaluate(model, dataloader, device, use_moe, max_batches=None):
         tokens = (labels[:, 1:] != -100).sum().item()
         total_loss += float(loss) * tokens
         total_tokens += tokens
-    average_loss = total_loss / max(total_tokens, 1)
+    if is_distributed():
+        all_reduce_sum(total_loss)
+        all_reduce_sum(total_tokens)
+    average_loss = float(total_loss.item() / max(total_tokens.item(), 1.0))
     return average_loss, math.exp(average_loss)
 
 
 def main():
     args = parse_args()
-    device = torch.device(args.device if torch.cuda.is_available() else "cpu")
+    rank, world_size, local_rank = init_distributed()
+    if torch.cuda.is_available():
+        device = torch.device("cuda", local_rank)
+    else:
+        device = torch.device("cpu")
     dtype = getattr(torch, args.dtype)
     use_moe = not args.no_moe
 
     tokenizer = load_tokenizer(args.teacher, trust_remote_code=args.trust_remote_code)
-    dataset = build_lm_dataset(
+    dataloader, _ = build_lm_dataloader(
         args.dataset,
         tokenizer,
         seq_len=args.seq_len,
@@ -74,13 +91,15 @@ def main():
         name=args.dataset_name,
         text_key=args.text_key,
         max_samples=args.max_samples,
-    )
-    dataloader = build_dataloader(
-        dataset,
-        tokenizer,
         batch_size=args.batch_size,
-        shuffle=False,
         num_workers=args.num_workers,
+        num_proc=args.num_proc,
+        shuffle=False,
+        drop_last=False,
+        streaming=args.streaming,
+        rank=rank,
+        world_size=world_size,
+        shuffle_buffer=args.shuffle_buffer,
     )
 
     teacher = AutoModelForCausalLM.from_pretrained(
@@ -95,7 +114,8 @@ def main():
         use_moe=False,
         max_batches=args.max_batches,
     )
-    print("teacher", teacher_loss, teacher_ppl)
+    if is_main_process():
+        print("teacher", teacher_loss, teacher_ppl, flush=True)
 
     if args.student_dir is not None:
         student, _, _, _ = load_student(
@@ -110,7 +130,10 @@ def main():
             use_moe=use_moe,
             max_batches=args.max_batches,
         )
-        print("student", student_loss, student_ppl)
+        if is_main_process():
+            print("student", student_loss, student_ppl, flush=True)
+
+    destroy_distributed()
 
 
 if __name__ == "__main__":

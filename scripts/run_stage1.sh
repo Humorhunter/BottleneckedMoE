@@ -2,7 +2,6 @@
 set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
-activate_env
 
 ARGS=(
     --student-dir "${STUDENT_DIR}"
@@ -15,6 +14,7 @@ ARGS=(
     --seq-len "${SEQ_LEN}"
     --batch-size "${BATCH_SIZE}"
     --num-workers "${NUM_WORKERS}"
+    --num-proc "${NUM_PROC}"
     --epochs-per-layer "${STAGE1_EPOCHS_PER_LAYER}"
     --lr "${STAGE1_LR}"
     --weight-decay "${STAGE1_WEIGHT_DECAY}"
@@ -24,6 +24,7 @@ ARGS=(
     --dtype "${DTYPE}"
     --seed "${SEED}"
     --log-every "${LOG_EVERY}"
+    --shuffle-buffer "${SHUFFLE_BUFFER}"
 )
 
 if [ -n "${MAX_SAMPLES}" ]; then
@@ -31,6 +32,9 @@ if [ -n "${MAX_SAMPLES}" ]; then
 fi
 if [ -n "${STAGE1_MAX_STEPS_PER_LAYER}" ]; then
     ARGS+=(--max-steps-per-layer "${STAGE1_MAX_STEPS_PER_LAYER}")
+fi
+if [ "${STREAMING}" = "1" ]; then
+    ARGS+=(--streaming)
 fi
 if [ "${BF16}" = "1" ]; then
     ARGS+=(--bf16)
