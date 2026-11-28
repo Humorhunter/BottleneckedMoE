@@ -7,7 +7,6 @@ ARGS=(
     --student-dir "${STUDENT_DIR}"
     --teacher "${TEACHER}"
     --dataset "${DATASET}"
-    --dataset-name "${DATASET_NAME}"
     --split "${DATASET_SPLIT}"
     --text-key "${TEXT_KEY}"
     --output-dir "${STAGE1_DIR}"
@@ -33,7 +32,7 @@ fi
 if [ -n "${STAGE1_MAX_STEPS_PER_LAYER}" ]; then
     ARGS+=(--max-steps-per-layer "${STAGE1_MAX_STEPS_PER_LAYER}")
 fi
-if [ "${STREAMING}" = "1" ]; then
+if [ "${DATA_MODE}" = "streaming" ]; then
     ARGS+=(--streaming)
 fi
 if [ "${BF16}" = "1" ]; then

@@ -6,7 +6,6 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
 ARGS=(
     --teacher "${TEACHER}"
     --dataset "${DATASET}"
-    --dataset-name "${DATASET_NAME}"
     --split "${DATASET_SPLIT}"
     --text-key "${TEXT_KEY}"
     --output-dir "${STUDENT_DIR}"
@@ -28,7 +27,7 @@ ARGS=(
 if [ -n "${MAX_SAMPLES}" ]; then
     ARGS+=(--max-samples "${MAX_SAMPLES}")
 fi
-if [ "${STREAMING}" = "1" ]; then
+if [ "${DATA_MODE}" = "streaming" ]; then
     ARGS+=(--streaming)
 fi
 if [ "${CLOSED_LOOP}" = "1" ]; then

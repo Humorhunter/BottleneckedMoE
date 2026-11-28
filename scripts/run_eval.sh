@@ -7,7 +7,6 @@ ARGS=(
     --teacher "${TEACHER}"
     --student-dir "${STAGE2_DIR}"
     --dataset "${DATASET}"
-    --dataset-name "${DATASET_NAME}"
     --split "${DATASET_SPLIT}"
     --text-key "${TEXT_KEY}"
     --seq-len "${SEQ_LEN}"
@@ -24,7 +23,7 @@ fi
 if [ -n "${EVAL_MAX_BATCHES}" ]; then
     ARGS+=(--max-batches "${EVAL_MAX_BATCHES}")
 fi
-if [ "${STREAMING}" = "1" ]; then
+if [ "${DATA_MODE}" = "streaming" ]; then
     ARGS+=(--streaming)
 fi
 if [ "${USE_MOE}" != "1" ]; then

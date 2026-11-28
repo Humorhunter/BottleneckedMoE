@@ -1,9 +1,18 @@
+import glob
 import os
 from functools import partial
 from typing import Dict, Optional
 
 import torch
-from datasets import load_dataset
+from datasets import (
+    DatasetDict,
+    Features,
+    IterableDataset,
+    Sequence,
+    Value,
+    load_dataset,
+    load_from_disk,
+)
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 from transformers import AutoTokenizer
@@ -16,12 +25,41 @@ def load_tokenizer(path: str, trust_remote_code: bool = False):
     return tokenizer
 
 
-def _load_raw_dataset(source: str, split: str, name: Optional[str], streaming: bool = False):
-    if os.path.exists(source):
-        if source.endswith(".json") or source.endswith(".jsonl"):
-            return load_dataset("json", data_files=source, split="train", streaming=streaming)
-        return load_dataset("text", data_files=source, split="train", streaming=streaming)
-    return load_dataset(source, name=name, split=split, streaming=streaming)
+def _is_saved_dataset_dir(path: str) -> bool:
+    if not os.path.isdir(path):
+        return False
+    markers = ("dataset_info.json", "dataset_dict.json", "state.json")
+    return any(os.path.exists(os.path.join(path, marker)) for marker in markers)
+
+
+def _list_data_files(source: str):
+    if os.path.isdir(source):
+        for pattern in ("*.parquet", "*.json", "*.jsonl", "*.txt"):
+            files = glob.glob(os.path.join(source, "**", pattern), recursive=True)
+            if files:
+                return sorted(files)
+        return []
+    return sorted(glob.glob(source))
+
+
+def _load_local_dataset(source: str, split: str = "train", streaming: bool = False):
+    if _is_saved_dataset_dir(source):
+        dataset = load_from_disk(source)
+        if isinstance(dataset, DatasetDict):
+            dataset = dataset[split] if split in dataset else dataset[next(iter(dataset.keys()))]
+        return dataset
+    files = _list_data_files(source)
+    if not files:
+        raise FileNotFoundError(
+            f"No local dataset files found at {source!r}. "
+            "Pre-download fineweb-edu under /data and set DATASET to that path."
+        )
+    first = files[0]
+    if first.endswith(".parquet"):
+        return load_dataset("parquet", data_files=files, split="train", streaming=streaming)
+    if first.endswith(".json") or first.endswith(".jsonl"):
+        return load_dataset("json", data_files=files, split="train", streaming=streaming)
+    return load_dataset("text", data_files=files, split="train", streaming=streaming)
 
 
 def _tokenize_batch(examples, tokenizer, text_key: str):
@@ -42,7 +80,7 @@ def _group_texts(examples, seq_len: int):
         concatenated[index : index + seq_len]
         for index in range(0, total, seq_len)
     ]
-    return {"input_ids": input_ids, "labels": [list(ids) for ids in input_ids]}
+    return {"input_ids": input_ids}
 
 
 def build_lm_dataset(
@@ -50,44 +88,47 @@ def build_lm_dataset(
     tokenizer,
     seq_len: int = 2048,
     split: str = "train",
-    name: Optional[str] = None,
     text_key: str = "text",
     max_samples: Optional[int] = None,
     num_proc: int = 8,
     streaming: bool = False,
 ):
-    dataset = _load_raw_dataset(source, split, name, streaming=streaming)
+    dataset = _load_local_dataset(source, split=split, streaming=streaming)
+    features = Features({"input_ids": Sequence(Value("int32"))})
+    streaming = streaming and isinstance(dataset, IterableDataset)
 
     if streaming:
         if max_samples is not None:
             dataset = dataset.take(max_samples)
-        remove_columns = [column for column in dataset.column_names if column != text_key]
         dataset = dataset.map(
             lambda examples: _tokenize_batch(examples, tokenizer, text_key),
             batched=True,
-            remove_columns=remove_columns,
+            remove_columns=dataset.column_names,
+            features=features,
         )
         dataset = dataset.map(
             lambda examples: _group_texts(examples, seq_len),
             batched=True,
             remove_columns=["input_ids"],
+            features=features,
         )
         return dataset
 
     if max_samples is not None and len(dataset) > max_samples:
         dataset = dataset.select(range(max_samples))
 
-    remove_columns = [column for column in dataset.column_names if column != text_key]
     dataset = dataset.map(
         lambda examples: _tokenize_batch(examples, tokenizer, text_key),
         batched=True,
-        remove_columns=remove_columns,
+        remove_columns=dataset.column_names,
+        features=features,
         num_proc=num_proc,
     )
     dataset = dataset.map(
         lambda examples: _group_texts(examples, seq_len),
         batched=True,
         remove_columns=dataset.column_names,
+        features=features,
         num_proc=num_proc,
     )
     return dataset
@@ -101,8 +142,9 @@ def collate_lm_batch(examples, pad_token_id: int = 0) -> Dict[str, torch.Tensor]
     attention_mask = torch.zeros((batch_size, max_length), dtype=torch.long)
     for row, example in enumerate(examples):
         length = len(example["input_ids"])
-        input_ids[row, :length] = torch.tensor(example["input_ids"], dtype=torch.long)
-        labels[row, :length] = torch.tensor(example["labels"], dtype=torch.long)
+        tokens = torch.tensor(example["input_ids"], dtype=torch.long)
+        input_ids[row, :length] = tokens
+        labels[row, :length] = tokens
         attention_mask[row, :length] = 1
     return {
         "input_ids": input_ids,
@@ -145,7 +187,6 @@ def build_lm_dataloader(
     tokenizer,
     seq_len: int = 2048,
     split: str = "train",
-    name: Optional[str] = None,
     text_key: str = "text",
     max_samples: Optional[int] = None,
     batch_size: int = 4,
@@ -164,13 +205,13 @@ def build_lm_dataloader(
         tokenizer,
         seq_len=seq_len,
         split=split,
-        name=name,
         text_key=text_key,
         max_samples=max_samples,
         num_proc=num_proc,
         streaming=streaming,
     )
     collate_fn = partial(collate_lm_batch, pad_token_id=tokenizer.pad_token_id or 0)
+    streaming = streaming and isinstance(dataset, IterableDataset)
 
     if streaming:
         if world_size > 1:

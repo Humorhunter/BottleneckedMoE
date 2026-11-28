@@ -6,13 +6,15 @@ export REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 export PYTHONPATH="${REPO_ROOT}:${PYTHONPATH:-}"
 
 export TEACHER="${TEACHER:-/home/rootroot/models/Qwen3-0.6B-Base}"
-export DATASET="${DATASET:-HuggingFaceFW/fineweb-edu}"
-export DATASET_NAME="${DATASET_NAME:-sample-10BT}"
+export DATASET="${DATASET:-/data/fineweb-edu/sample/10BT}"
 export DATASET_SPLIT="${DATASET_SPLIT:-train}"
 export TEXT_KEY="${TEXT_KEY:-text}"
 export MAX_SAMPLES="${MAX_SAMPLES:-}"
-export STREAMING="${STREAMING:-0}"
+export DATA_MODE="${DATA_MODE:-direct}"
 export SHUFFLE_BUFFER="${SHUFFLE_BUFFER:-10000}"
+
+export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
+export HF_DATASETS_OFFLINE="${HF_DATASETS_OFFLINE:-1}"
 
 export SEQ_LEN="${SEQ_LEN:-2048}"
 export BATCH_SIZE="${BATCH_SIZE:-4}"

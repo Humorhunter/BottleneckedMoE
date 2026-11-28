@@ -24,7 +24,6 @@ def parse_args():
     parser.add_argument("--student-dir", type=str, required=True)
     parser.add_argument("--teacher", type=str, required=True)
     parser.add_argument("--dataset", type=str, required=True)
-    parser.add_argument("--dataset-name", type=str, default=None)
     parser.add_argument("--split", type=str, default="train")
     parser.add_argument("--text-key", type=str, default="text")
     parser.add_argument("--output-dir", type=str, required=True)
@@ -82,7 +81,6 @@ def main():
         tokenizer,
         seq_len=args.seq_len,
         split=args.split,
-        name=args.dataset_name,
         text_key=args.text_key,
         max_samples=args.max_samples,
         batch_size=args.batch_size,
