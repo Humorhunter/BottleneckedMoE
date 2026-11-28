@@ -17,6 +17,30 @@ def get_decoder_layers(model: torch.nn.Module) -> torch.nn.ModuleList:
     raise AttributeError("could not find decoder layers on model")
 
 
+def teacher_layer_forward(
+    teacher: torch.nn.Module,
+    teacher_layer: torch.nn.Module,
+    hidden_states: torch.Tensor,
+    causal_mask: Optional[torch.Tensor],
+    position_ids: torch.Tensor,
+) -> torch.Tensor:
+    teacher_base = getattr(teacher, "model", teacher)
+    teacher_dtype = next(teacher_layer.parameters()).dtype
+    inputs = hidden_states.to(teacher_dtype)
+    position_embeddings = teacher_base.rotary_emb(inputs, position_ids)
+    if isinstance(position_embeddings, tuple):
+        position_embeddings = tuple(
+            embedding.to(teacher_dtype) for embedding in position_embeddings
+        )
+    mask = causal_mask.to(teacher_dtype) if causal_mask is not None else None
+    return teacher_layer(
+        inputs,
+        attention_mask=mask,
+        position_embeddings=position_embeddings,
+        use_cache=False,
+    )[0]
+
+
 def infer_student_config(
     teacher_config,
     keep_groups: int,
@@ -389,18 +413,15 @@ def fit_block_projection(
             use_moe=False,
         )
         if closed_loop:
-            teacher_base = getattr(teacher, "model", teacher)
             teacher_layer = get_decoder_layers(teacher)[layer_idx]
             teacher_position_ids = student.model.get_position_ids(hidden_states)
-            teacher_position_embeddings = teacher_base.rotary_emb(
-                hidden_states, teacher_position_ids
-            )
-            teacher_layer_output = teacher_layer(
+            teacher_layer_output = teacher_layer_forward(
+                teacher,
+                teacher_layer,
                 hidden_states,
-                attention_mask=causal_mask,
-                position_embeddings=teacher_position_embeddings,
-                use_cache=False,
-            )[0]
+                causal_mask,
+                teacher_position_ids,
+            )
             target = teacher_layer_output - hidden_states
         else:
             teacher_outputs = teacher(

@@ -3,7 +3,7 @@ from typing import Dict, List, Optional
 
 import torch
 
-from .compression import get_decoder_layers
+from .compression import get_decoder_layers, teacher_layer_forward
 from .distributed import all_reduce_sum
 from .modeling import make_causal_mask
 
@@ -260,7 +260,6 @@ def collect_closed_loop_layer_stats(
     num_key_value_groups = num_heads // num_kv_heads
     layer_stats = LayerCalibrationStats.empty(group_size, hidden_size, device=device)
 
-    teacher_base = getattr(teacher, "model", teacher)
     teacher_layer = get_decoder_layers(teacher)[layer_idx]
     captured: Dict[str, torch.Tensor] = {}
     handles = []
@@ -310,15 +309,13 @@ def collect_closed_loop_layer_stats(
                     hidden_states.device,
                     hidden_states.shape[1],
                 )
-                teacher_position_embeddings = teacher_base.rotary_emb(
-                    hidden_states, position_ids
-                )
-                layer_output = teacher_layer(
+                layer_output = teacher_layer_forward(
+                    teacher,
+                    teacher_layer,
                     hidden_states,
-                    attention_mask=causal_mask,
-                    position_embeddings=teacher_position_embeddings,
-                    use_cache=False,
-                )[0]
+                    causal_mask,
+                    position_ids,
+                )
                 block_target = layer_output - hidden_states
                 group_output = captured["attn_pre"]
                 batch_size, seq_len, _ = group_output.shape
