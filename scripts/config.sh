@@ -13,6 +13,9 @@ export MAX_SAMPLES="${MAX_SAMPLES:-}"
 export DATA_MODE="${DATA_MODE:-direct}"
 export SHUFFLE_BUFFER="${SHUFFLE_BUFFER:-10000}"
 
+export DATA_ROOT="${DATA_ROOT:-/data/BottleneckMoE}"
+export HF_HOME="${HF_HOME:-${DATA_ROOT}/hf_home}"
+export HF_DATASETS_CACHE="${HF_DATASETS_CACHE:-${DATA_ROOT}/datasets}"
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export HF_DATASETS_OFFLINE="${HF_DATASETS_OFFLINE:-1}"
 
@@ -31,7 +34,7 @@ export MASTER_PORT="${MASTER_PORT:-29500}"
 export SEED="${SEED:-42}"
 export LOG_EVERY="${LOG_EVERY:-10}"
 
-export OUTPUT_ROOT="${OUTPUT_ROOT:-${REPO_ROOT}/output}"
+export OUTPUT_ROOT="${OUTPUT_ROOT:-${DATA_ROOT}/output}"
 export STUDENT_DIR="${STUDENT_DIR:-${OUTPUT_ROOT}/student}"
 export STAGE1_DIR="${STAGE1_DIR:-${OUTPUT_ROOT}/stage1}"
 export STAGE2_DIR="${STAGE2_DIR:-${OUTPUT_ROOT}/stage2}"
