@@ -3,6 +3,9 @@ set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
 
+echo "[stage1] STAGE1_BATCH_SIZE=${STAGE1_BATCH_SIZE} STAGE1_GRAD_ACCUM=${STAGE1_GRAD_ACCUM} NUM_WORKERS=${NUM_WORKERS} NPROC_PER_NODE=${NPROC_PER_NODE} SEQ_LEN=${SEQ_LEN}"
+echo "[stage1] effective sequences/step=$((STAGE1_BATCH_SIZE * NPROC_PER_NODE * STAGE1_GRAD_ACCUM)), tokens/step=$((STAGE1_BATCH_SIZE * SEQ_LEN * NPROC_PER_NODE * STAGE1_GRAD_ACCUM))"
+
 ARGS=(
     --student-dir "${STUDENT_DIR}"
     --teacher "${TEACHER}"
