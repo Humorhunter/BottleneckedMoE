@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import os
 import sys
 
@@ -51,6 +52,7 @@ def parse_args():
     parser.add_argument("--bf16", action="store_true")
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--log-every", type=int, default=10)
+    parser.add_argument("--grad-accum-steps", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
 
@@ -124,6 +126,8 @@ def main():
                 device,
                 ridge=args.ridge,
                 max_batches=args.fit_block_batches,
+                closed_loop=True,
+                use_moe=use_moe,
                 distributed=is_distributed(),
             )
 
@@ -142,9 +146,13 @@ def main():
         )
         student.train()
         global_step = 0
+        accum_steps = max(1, args.grad_accum_steps)
         for epoch in range(args.epochs_per_layer):
             if sampler is not None:
                 sampler.set_epoch(epoch + layer_idx * args.epochs_per_layer)
+            micro_step = 0
+            running_loss = 0.0
+            pending = 0
             for batch in dataloader:
                 if args.max_steps_per_layer is not None and global_step >= args.max_steps_per_layer:
                     break
@@ -176,28 +184,70 @@ def main():
                     hidden_states.shape[1],
                 )
 
-                with torch.autocast(
-                    device_type=device.type,
-                    dtype=torch.bfloat16,
-                    enabled=args.bf16 and device.type == "cuda",
-                ):
-                    next_hidden, _, _, aux_losses = train_layer(
-                        hidden_states,
-                        position_embeddings,
-                        causal_mask,
-                        use_moe=use_moe,
-                    )
-                    loss = F.mse_loss(next_hidden.float(), teacher_hidden.float())
-                    if aux_losses is not None:
-                        loss = loss + config.router_aux_loss_coef * aux_losses["balance"]
-                        loss = loss + config.router_z_loss_coef * aux_losses["z"]
+                is_boundary = (micro_step + 1) % accum_steps == 0
+                sync_context = (
+                    train_layer.no_sync()
+                    if (is_distributed() and not is_boundary and hasattr(train_layer, "no_sync"))
+                    else contextlib.nullcontext()
+                )
+                with sync_context:
+                    with torch.autocast(
+                        device_type=device.type,
+                        dtype=torch.bfloat16,
+                        enabled=args.bf16 and device.type == "cuda",
+                    ):
+                        next_hidden, _, _, aux_losses = train_layer(
+                            hidden_states,
+                            position_embeddings,
+                            causal_mask,
+                            use_moe=use_moe,
+                        )
+                        loss = F.mse_loss(next_hidden.float(), teacher_hidden.float())
+                        if aux_losses is not None:
+                            loss = loss + config.router_aux_loss_coef * aux_losses["balance"]
+                            loss = loss + config.router_z_loss_coef * aux_losses["z"]
+                    (loss / accum_steps).backward()
 
-                loss.backward()
+                running_loss += float(loss.detach())
+                pending += 1
+                micro_step += 1
+
+                if is_boundary:
+                    torch.nn.utils.clip_grad_norm_(trainable, args.max_grad_norm)
+                    optimizer.step()
+                    optimizer.zero_grad(set_to_none=True)
+                    if global_step % args.log_every == 0 and is_main_process():
+                        avg_loss = running_loss / pending
+                        print(
+                            "layer",
+                            layer_idx,
+                            "epoch",
+                            epoch,
+                            "step",
+                            global_step,
+                            "loss",
+                            avg_loss,
+                            flush=True,
+                        )
+                        tracker.log(
+                            {
+                                "loss": avg_loss,
+                                "layer": layer_idx,
+                                "epoch": epoch,
+                            },
+                            step=log_step,
+                        )
+                        log_step += 1
+                    global_step += 1
+                    running_loss = 0.0
+                    pending = 0
+
+            if pending > 0:
                 torch.nn.utils.clip_grad_norm_(trainable, args.max_grad_norm)
                 optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
-
                 if global_step % args.log_every == 0 and is_main_process():
+                    avg_loss = running_loss / pending
                     print(
                         "layer",
                         layer_idx,
@@ -206,12 +256,12 @@ def main():
                         "step",
                         global_step,
                         "loss",
-                        float(loss.detach()),
+                        avg_loss,
                         flush=True,
                     )
                     tracker.log(
                         {
-                            "loss": float(loss.detach()),
+                            "loss": avg_loss,
                             "layer": layer_idx,
                             "epoch": epoch,
                         },

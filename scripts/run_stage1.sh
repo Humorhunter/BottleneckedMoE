@@ -15,6 +15,7 @@ ARGS=(
     --num-workers "${NUM_WORKERS}"
     --num-proc "${NUM_PROC}"
     --epochs-per-layer "${STAGE1_EPOCHS_PER_LAYER}"
+    --grad-accum-steps "${STAGE1_GRAD_ACCUM}"
     --lr "${STAGE1_LR}"
     --weight-decay "${STAGE1_WEIGHT_DECAY}"
     --max-grad-norm "${STAGE1_MAX_GRAD_NORM}"

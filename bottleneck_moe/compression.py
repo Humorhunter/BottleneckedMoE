@@ -365,6 +365,7 @@ def build_student_from_teacher(
 
 
 @torch.no_grad()
+@torch.no_grad()
 def fit_block_projection(
     student: BottleneckMoEForCausalLM,
     teacher: torch.nn.Module,
@@ -373,7 +374,8 @@ def fit_block_projection(
     device: torch.device,
     ridge: float = 1e-4,
     max_batches: Optional[int] = None,
-    closed_loop: bool = False,
+    closed_loop: bool = True,
+    use_moe: bool = True,
     distributed: bool = False,
 ) -> torch.Tensor:
     was_training = student.training
@@ -394,7 +396,7 @@ def fit_block_projection(
         prefix = student.model(
             input_ids=input_ids,
             attention_mask=attention_mask,
-            use_moe=False,
+            use_moe=use_moe,
             stop_layer=layer_idx,
         )
         hidden_states = prefix["last_hidden_state"]
@@ -410,30 +412,19 @@ def fit_block_projection(
             hidden_states,
             position_embeddings,
             causal_mask,
-            use_moe=False,
+            use_moe=use_moe,
         )
+        teacher_outputs = teacher(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            output_hidden_states=True,
+            use_cache=False,
+        )
+        teacher_next = teacher_outputs.hidden_states[layer_idx + 1]
         if closed_loop:
-            teacher_layer = get_decoder_layers(teacher)[layer_idx]
-            teacher_position_ids = student.model.get_position_ids(hidden_states)
-            teacher_layer_output = teacher_layer_forward(
-                teacher,
-                teacher_layer,
-                hidden_states,
-                causal_mask,
-                teacher_position_ids,
-            )
-            target = teacher_layer_output - hidden_states
+            target = teacher_next - hidden_states
         else:
-            teacher_outputs = teacher(
-                input_ids=input_ids,
-                attention_mask=attention_mask,
-                output_hidden_states=True,
-                use_cache=False,
-            )
-            target = (
-                teacher_outputs.hidden_states[layer_idx + 1]
-                - teacher_outputs.hidden_states[layer_idx]
-            )
+            target = teacher_next - teacher_outputs.hidden_states[layer_idx]
         bottleneck = bottleneck.reshape(-1, bottleneck_size).float()
         target = target.reshape(-1, hidden_size).float()
         if attention_mask is not None:
@@ -467,7 +458,8 @@ def fit_all_block_projections(
     device: torch.device,
     ridge: float = 1e-4,
     max_batches: Optional[int] = None,
-    closed_loop: bool = False,
+    closed_loop: bool = True,
+    use_moe: bool = True,
     distributed: bool = False,
 ) -> None:
     for layer_idx in range(student.config.num_hidden_layers):
@@ -480,6 +472,7 @@ def fit_all_block_projections(
             ridge=ridge,
             max_batches=max_batches,
             closed_loop=closed_loop,
+            use_moe=use_moe,
             distributed=distributed,
         )
 

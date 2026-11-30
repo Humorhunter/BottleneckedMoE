@@ -37,7 +37,7 @@ class Tracker:
         try:
             swanlab.init(
                 project=project or os.environ.get("SWANLAB_PROJECT_NAME", "BottleneckMoE"),
-                name=experiment_name or os.environ.get("SWANLAB_EXPERIMENT_NAME") or None,
+                name=experiment_name or os.environ.get("SWANLAB_EXPERIMENT_NAME") or job_type or None,
                 workspace=os.environ.get("SWANLAB_WORKSPACE") or None,
                 mode=os.environ.get("SWANLAB_MODE", "online"),
                 log_dir=os.environ.get("SWANLAB_LOG_DIR") or None,
