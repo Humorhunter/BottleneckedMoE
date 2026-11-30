@@ -1,5 +1,6 @@
 output/
 temp/
+docs/
 info.md
 
 # Python bytecode / caches
