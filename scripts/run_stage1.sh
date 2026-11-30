@@ -48,6 +48,18 @@ fi
 if [ "${TRAIN_ATTN}" = "1" ]; then
     ARGS+=(--train-attn)
 fi
+LR_JSON="${STAGE1_LR_JSON}"
+if [ -z "${LR_JSON}" ] && [ -f "${LR_TEST_OUTPUT}" ]; then
+    LR_JSON="${LR_TEST_OUTPUT}"
+fi
+if [ -n "${LR_JSON}" ]; then
+    if [ -f "${LR_JSON}" ]; then
+        echo "[stage1] per-layer lr from ${LR_JSON} (scale=${STAGE1_LR_SCALE})"
+        ARGS+=(--lr-json "${LR_JSON}" --lr-scale "${STAGE1_LR_SCALE}")
+    else
+        echo "[stage1] WARNING: STAGE1_LR_JSON=${LR_JSON} not found, falling back to --lr ${STAGE1_LR}"
+    fi
+fi
 
 torchrun \
     --nnodes="${NNODES}" \

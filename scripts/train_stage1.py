@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import json
 import os
 import sys
 
@@ -38,6 +39,8 @@ def parse_args():
     parser.add_argument("--epochs-per-layer", type=int, default=1)
     parser.add_argument("--max-steps-per-layer", type=int, default=None)
     parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--lr-json", type=str, default="")
+    parser.add_argument("--lr-scale", type=float, default=1.0)
     parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--ridge", type=float, default=1e-4)
@@ -77,6 +80,15 @@ def main():
         device=device,
         dtype=torch.float32,
     )
+
+    lr_map = {}
+    if args.lr_json:
+        with open(args.lr_json, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        recommended = payload.get("recommended", payload)
+        lr_map = {int(key): float(value) for key, value in recommended.items()}
+        if is_main_process():
+            print(f"loaded per-layer lr from {args.lr_json}: {lr_map}", flush=True)
     teacher = AutoModelForCausalLM.from_pretrained(
         args.teacher,
         torch_dtype=teacher_dtype,
@@ -139,11 +151,14 @@ def main():
                 ddp_kwargs["output_device"] = local_rank
             train_layer = torch.nn.parallel.DistributedDataParallel(layer, **ddp_kwargs)
         trainable = [parameter for parameter in train_layer.parameters() if parameter.requires_grad]
+        layer_lr = lr_map.get(layer_idx, args.lr) * args.lr_scale
         optimizer = torch.optim.AdamW(
             trainable,
-            lr=args.lr,
+            lr=layer_lr,
             weight_decay=args.weight_decay,
         )
+        if is_main_process():
+            print("layer", layer_idx, "lr", f"{layer_lr:.3e}", flush=True)
         student.train()
         global_step = 0
         accum_steps = max(1, args.grad_accum_steps)
@@ -232,6 +247,7 @@ def main():
                         tracker.log(
                             {
                                 "loss": avg_loss,
+                                "lr": layer_lr,
                                 "layer": layer_idx,
                                 "epoch": epoch,
                             },
@@ -262,6 +278,7 @@ def main():
                     tracker.log(
                         {
                             "loss": avg_loss,
+                            "lr": layer_lr,
                             "layer": layer_idx,
                             "epoch": epoch,
                         },

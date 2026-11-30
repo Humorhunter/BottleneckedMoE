@@ -17,6 +17,7 @@ from .compression import (
     select_group_indices,
 )
 from .config import BottleneckMoEConfig
+from .lr_finder import LRRangeResult, lr_range_test
 from .modeling import (
     BottleneckAttention,
     BottleneckBlock,
@@ -34,6 +35,7 @@ __all__ = [
     "BottleneckMoEForCausalLM",
     "BottleneckMoEModel",
     "CalibrationStats",
+    "LRRangeResult",
     "build_student_from_teacher",
     "collect_calibration_stats",
     "collect_closed_loop_layer_stats",
@@ -45,6 +47,7 @@ __all__ = [
     "initialize_student_embeddings",
     "initialize_student_layer",
     "load_student",
+    "lr_range_test",
     "save_student",
     "select_group_indices",
     "start_tracking",
