@@ -11,7 +11,7 @@ ARGS=(
     --text-key "${TEXT_KEY}"
     --output-dir "${STAGE1_DIR}"
     --seq-len "${SEQ_LEN}"
-    --batch-size "${BATCH_SIZE}"
+    --batch-size "${STAGE1_BATCH_SIZE}"
     --num-workers "${NUM_WORKERS}"
     --num-proc "${NUM_PROC}"
     --epochs-per-layer "${STAGE1_EPOCHS_PER_LAYER}"

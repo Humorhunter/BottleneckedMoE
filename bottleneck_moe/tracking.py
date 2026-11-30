@@ -1,3 +1,4 @@
+import inspect
 import os
 from typing import Any, Dict, List, Optional
 
@@ -35,17 +36,33 @@ class Tracker:
             print("[swanlab] package not installed, tracking disabled", flush=True)
             return self
         try:
-            swanlab.init(
-                project=project or os.environ.get("SWANLAB_PROJECT_NAME", "BottleneckMoE"),
-                name=experiment_name or os.environ.get("SWANLAB_EXPERIMENT_NAME") or job_type or None,
-                workspace=os.environ.get("SWANLAB_WORKSPACE") or None,
-                mode=os.environ.get("SWANLAB_MODE", "online"),
-                log_dir=os.environ.get("SWANLAB_LOG_DIR") or None,
-                group=group,
-                tags=tags,
-                job_type=job_type,
-                config=config or {},
+            resolved_name = (
+                experiment_name
+                or os.environ.get("SWANLAB_EXPERIMENT_NAME")
+                or job_type
             )
+            init_kwargs: Dict[str, Any] = {
+                "project": project or os.environ.get("SWANLAB_PROJECT_NAME", "BottleneckMoE"),
+                "workspace": os.environ.get("SWANLAB_WORKSPACE") or None,
+                "mode": os.environ.get("SWANLAB_MODE", "online"),
+                "log_dir": os.environ.get("SWANLAB_LOG_DIR") or None,
+                "group": group,
+                "tags": tags,
+                "job_type": job_type,
+                "config": config or {},
+            }
+            if resolved_name:
+                try:
+                    params = inspect.signature(swanlab.init).parameters
+                except (TypeError, ValueError):
+                    params = {}
+                if "name" in params:
+                    init_kwargs["name"] = resolved_name
+                elif "experiment_name" in params:
+                    init_kwargs["experiment_name"] = resolved_name
+                else:
+                    init_kwargs["name"] = resolved_name
+            swanlab.init(**init_kwargs)
         except Exception as exc:
             print(f"[swanlab] init failed ({exc!r}), tracking disabled", flush=True)
             return self
