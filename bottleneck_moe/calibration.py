@@ -3,7 +3,7 @@ from typing import Dict, List, Optional
 
 import torch
 
-from .compression import get_decoder_layers, teacher_layer_forward
+from .compression import LayerHiddenCapture, get_decoder_layers, teacher_layer_forward
 from .distributed import all_reduce_sum
 from .modeling import make_causal_mask
 
@@ -285,6 +285,7 @@ def collect_closed_loop_layer_stats(
     )
     handles.append(teacher_layer.mlp.register_forward_pre_hook(pre_hook("ffn_in")))
     handles.append(teacher_layer.mlp.register_forward_hook(forward_hook("ffn_out")))
+    hidden_capture = LayerHiddenCapture(teacher, layer_idx)
 
     try:
         with torch.no_grad():
@@ -310,13 +311,12 @@ def collect_closed_loop_layer_stats(
                     hidden_states.device,
                     hidden_states.shape[1],
                 )
-                teacher_outputs = teacher(
+                teacher(
                     input_ids=input_ids,
                     attention_mask=attention_mask,
-                    output_hidden_states=True,
                     use_cache=False,
                 )
-                teacher_next = teacher_outputs.hidden_states[layer_idx + 1]
+                teacher_next = hidden_capture.output
                 teacher_layer_forward(
                     teacher,
                     teacher_layer,
@@ -356,6 +356,7 @@ def collect_closed_loop_layer_stats(
                 layer_stats.ffn_out_sum += ffn_output_tokens.sum(dim=0)
                 layer_stats.count += group_tokens.shape[0]
     finally:
+        hidden_capture.close()
         for handle in handles:
             handle.remove()
 

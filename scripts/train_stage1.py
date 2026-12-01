@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import gc
 import json
 import os
 import sys
@@ -10,7 +11,12 @@ from transformers import AutoModelForCausalLM
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from bottleneck_moe.compression import fit_block_projection, load_student, save_student
+from bottleneck_moe.compression import (
+    LayerHiddenCapture,
+    fit_block_projection,
+    load_student,
+    save_student,
+)
 from bottleneck_moe.data import build_lm_dataloader, load_tokenizer
 from bottleneck_moe.distributed import (
     barrier,
@@ -160,6 +166,9 @@ def main():
         if is_main_process():
             print("layer", layer_idx, "lr", f"{layer_lr:.3e}", flush=True)
         student.train()
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats()
+        teacher_capture = LayerHiddenCapture(teacher, layer_idx)
         global_step = 0
         accum_steps = max(1, args.grad_accum_steps)
         for epoch in range(args.epochs_per_layer):
@@ -175,13 +184,12 @@ def main():
                 attention_mask = batch["attention_mask"].to(device)
 
                 with torch.no_grad():
-                    teacher_outputs = teacher(
+                    teacher(
                         input_ids=input_ids,
                         attention_mask=attention_mask,
-                        output_hidden_states=True,
                         use_cache=False,
                     )
-                    teacher_hidden = teacher_outputs.hidden_states[layer_idx + 1]
+                    teacher_hidden = teacher_capture.output
                     prefix = student.model(
                         input_ids=input_ids,
                         attention_mask=attention_mask,
@@ -289,9 +297,35 @@ def main():
             if args.max_steps_per_layer is not None and global_step >= args.max_steps_per_layer:
                 break
 
+        teacher_capture.close()
         del train_layer
+        trainable = None
         optimizer = None
+        teacher_hidden = None
+        hidden_states = None
+        next_hidden = None
+        loss = None
+        aux_losses = None
+        prefix = None
+        batch = None
+        input_ids = None
+        attention_mask = None
+        position_embeddings = None
+        causal_mask = None
+        gc.collect()
         torch.cuda.empty_cache()
+        if device.type == "cuda" and is_main_process():
+            print(
+                "[mem] layer",
+                layer_idx,
+                "allocated_GiB",
+                round(torch.cuda.memory_allocated() / 2**30, 2),
+                "reserved_GiB",
+                round(torch.cuda.memory_reserved() / 2**30, 2),
+                "max_GiB",
+                round(torch.cuda.max_memory_allocated() / 2**30, 2),
+                flush=True,
+            )
         barrier()
         if is_main_process():
             save_student(student, config, group_indices, args.output_dir)

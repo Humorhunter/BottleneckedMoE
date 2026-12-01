@@ -17,6 +17,33 @@ def get_decoder_layers(model: torch.nn.Module) -> torch.nn.ModuleList:
     raise AttributeError("could not find decoder layers on model")
 
 
+class LayerHiddenCapture:
+    """Capture only one decoder layer's input/output hidden states.
+
+    Using ``output_hidden_states=True`` materializes all layers' hidden states
+    (28x extra memory for Qwen3-0.6B). This hook keeps just the layer we need.
+    """
+
+    def __init__(self, teacher: torch.nn.Module, layer_idx: int) -> None:
+        self.layer = get_decoder_layers(teacher)[layer_idx]
+        self.input: Optional[torch.Tensor] = None
+        self.output: Optional[torch.Tensor] = None
+        self._pre_handle = self.layer.register_forward_pre_hook(self._pre_hook)
+        self._forward_handle = self.layer.register_forward_hook(self._forward_hook)
+
+    def _pre_hook(self, module, args):
+        self.input = args[0] if args else None
+
+    def _forward_hook(self, module, args, output):
+        self.output = output[0] if isinstance(output, tuple) else output
+
+    def close(self) -> None:
+        self._pre_handle.remove()
+        self._forward_handle.remove()
+        self.input = None
+        self.output = None
+
+
 def teacher_layer_forward(
     teacher: torch.nn.Module,
     teacher_layer: torch.nn.Module,
@@ -385,54 +412,59 @@ def fit_block_projection(
     gram = torch.zeros(bottleneck_size, bottleneck_size, dtype=torch.float32, device=device)
     cross = torch.zeros(bottleneck_size, hidden_size, dtype=torch.float32, device=device)
 
-    for batch_idx, batch in enumerate(dataloader):
-        if max_batches is not None and batch_idx >= max_batches:
-            break
-        input_ids = batch["input_ids"].to(device)
-        attention_mask = batch.get("attention_mask")
-        if attention_mask is not None:
-            attention_mask = attention_mask.to(device)
+    capture = LayerHiddenCapture(teacher, layer_idx)
+    try:
+        for batch_idx, batch in enumerate(dataloader):
+            if max_batches is not None and batch_idx >= max_batches:
+                break
+            input_ids = batch["input_ids"].to(device)
+            attention_mask = batch.get("attention_mask")
+            if attention_mask is not None:
+                attention_mask = attention_mask.to(device)
 
-        prefix = student.model(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            use_moe=use_moe,
-            stop_layer=layer_idx,
-        )
-        hidden_states = prefix["last_hidden_state"]
-        position_ids = student.model.get_position_ids(hidden_states)
-        position_embeddings = student.model.rotary_emb(hidden_states, position_ids)
-        causal_mask = make_causal_mask(
-            attention_mask,
-            hidden_states.dtype,
-            hidden_states.device,
-            hidden_states.shape[1],
-        )
-        _, _, bottleneck, _ = student.model.layers[layer_idx](
-            hidden_states,
-            position_embeddings,
-            causal_mask,
-            use_moe=use_moe,
-        )
-        teacher_outputs = teacher(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            output_hidden_states=True,
-            use_cache=False,
-        )
-        teacher_next = teacher_outputs.hidden_states[layer_idx + 1]
-        if closed_loop:
-            target = teacher_next - hidden_states
-        else:
-            target = teacher_next - teacher_outputs.hidden_states[layer_idx]
-        bottleneck = bottleneck.reshape(-1, bottleneck_size).float()
-        target = target.reshape(-1, hidden_size).float()
-        if attention_mask is not None:
-            valid_mask = attention_mask.reshape(-1).bool()
-            bottleneck = bottleneck[valid_mask]
-            target = target[valid_mask]
-        gram += bottleneck.T @ bottleneck
-        cross += bottleneck.T @ target
+            with torch.no_grad():
+                prefix = student.model(
+                    input_ids=input_ids,
+                    attention_mask=attention_mask,
+                    use_moe=use_moe,
+                    stop_layer=layer_idx,
+                )
+            hidden_states = prefix["last_hidden_state"]
+            position_ids = student.model.get_position_ids(hidden_states)
+            position_embeddings = student.model.rotary_emb(hidden_states, position_ids)
+            causal_mask = make_causal_mask(
+                attention_mask,
+                hidden_states.dtype,
+                hidden_states.device,
+                hidden_states.shape[1],
+            )
+            with torch.no_grad():
+                _, _, bottleneck, _ = student.model.layers[layer_idx](
+                    hidden_states,
+                    position_embeddings,
+                    causal_mask,
+                    use_moe=use_moe,
+                )
+                teacher(
+                    input_ids=input_ids,
+                    attention_mask=attention_mask,
+                    use_cache=False,
+                )
+            teacher_next = capture.output
+            if closed_loop:
+                target = teacher_next - hidden_states
+            else:
+                target = teacher_next - capture.input
+            bottleneck = bottleneck.reshape(-1, bottleneck_size).float()
+            target = target.reshape(-1, hidden_size).float()
+            if attention_mask is not None:
+                valid_mask = attention_mask.reshape(-1).bool()
+                bottleneck = bottleneck[valid_mask]
+                target = target[valid_mask]
+            gram += bottleneck.T @ bottleneck
+            cross += bottleneck.T @ target
+    finally:
+        capture.close()
 
     if distributed:
         all_reduce_sum(gram)

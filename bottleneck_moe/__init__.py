@@ -4,6 +4,7 @@ from .calibration import (
     collect_closed_loop_layer_stats,
 )
 from .compression import (
+    LayerHiddenCapture,
     build_student_from_teacher,
     compress_ffn_weights,
     fit_all_block_projections,
@@ -36,6 +37,7 @@ __all__ = [
     "BottleneckMoEModel",
     "CalibrationStats",
     "LRRangeResult",
+    "LayerHiddenCapture",
     "build_student_from_teacher",
     "collect_calibration_stats",
     "collect_closed_loop_layer_stats",

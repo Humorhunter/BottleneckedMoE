@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 import torch
 import torch.nn.functional as F
 
+from .compression import LayerHiddenCapture
 from .modeling import make_causal_mask
 
 
@@ -138,6 +139,7 @@ def lr_range_test(
     trainable = [p for p in layer.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(trainable, lr=min_lr, weight_decay=weight_decay)
     snapshot = {name: tensor.detach().clone() for name, tensor in layer.state_dict().items()}
+    teacher_capture = LayerHiddenCapture(teacher, layer_idx)
 
     num_steps = max(1, int(num_steps))
     ratio = (max_lr / min_lr) ** (1.0 / max(1, num_steps - 1))
@@ -157,13 +159,12 @@ def lr_range_test(
         input_ids = batch["input_ids"].to(device)
         attention_mask = batch["attention_mask"].to(device)
         with torch.no_grad():
-            teacher_outputs = teacher(
+            teacher(
                 input_ids=input_ids,
                 attention_mask=attention_mask,
-                output_hidden_states=True,
                 use_cache=False,
             )
-            teacher_hidden = teacher_outputs.hidden_states[layer_idx + 1]
+            teacher_hidden = teacher_capture.output
             prefix = student.model(
                 input_ids=input_ids,
                 attention_mask=attention_mask,
@@ -254,6 +255,7 @@ def lr_range_test(
 
     layer.load_state_dict(snapshot)
     del snapshot
+    teacher_capture.close()
 
     if not lrs:
         return LRRangeResult(layer_idx, [], [], [], [], [], min_lr, min_lr, min_lr)
