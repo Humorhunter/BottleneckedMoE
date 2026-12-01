@@ -57,6 +57,7 @@ def parse_args():
     parser.add_argument("--skip-fit-block", action="store_true")
     parser.add_argument("--closed-loop", action="store_true")
     parser.add_argument("--use-narrow-oproj", action="store_true")
+    parser.add_argument("--no-moe", action="store_true")
     parser.add_argument("--streaming", action="store_true")
     parser.add_argument("--shuffle-buffer", type=int, default=10000)
     parser.add_argument("--device", type=str, default="cuda")
@@ -74,6 +75,7 @@ def main():
     else:
         device = torch.device("cpu")
     dtype = getattr(torch, args.dtype)
+    use_moe = not args.no_moe
     tracker = start_tracking(config=vars(args), group="BottleneckMoE", job_type="prepare")
 
     tokenizer = load_tokenizer(args.teacher, trust_remote_code=args.trust_remote_code)
@@ -128,6 +130,7 @@ def main():
                 layer_idx,
                 max_batches=args.num_batches,
                 device=device,
+                use_moe=use_moe,
             )
             if is_distributed():
                 layer_stats.reduce()
@@ -157,6 +160,7 @@ def main():
                     ridge=args.ridge,
                     max_batches=args.fit_block_batches,
                     closed_loop=True,
+                    use_moe=use_moe,
                     distributed=is_distributed(),
                 )
             group_indices.append(groups[0])
@@ -203,6 +207,7 @@ def main():
                 device,
                 ridge=args.ridge,
                 max_batches=args.fit_block_batches,
+                use_moe=use_moe,
                 distributed=is_distributed(),
             )
 
@@ -211,6 +216,7 @@ def main():
         "keep_groups": args.keep_groups,
         "teacher": args.teacher,
         "closed_loop": args.closed_loop,
+        "use_moe": use_moe,
     }
     barrier()
     if is_main_process():

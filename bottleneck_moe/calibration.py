@@ -244,6 +244,7 @@ def collect_closed_loop_layer_stats(
     layer_idx: int,
     max_batches: Optional[int] = None,
     device: Optional[torch.device] = None,
+    use_moe: bool = True,
 ) -> CalibrationStats:
     teacher.eval()
     student.eval()
@@ -298,7 +299,7 @@ def collect_closed_loop_layer_stats(
                 prefix = student.model(
                     input_ids=input_ids,
                     attention_mask=attention_mask,
-                    use_moe=False,
+                    use_moe=use_moe,
                     stop_layer=layer_idx,
                 )
                 hidden_states = prefix["last_hidden_state"]
@@ -309,14 +310,21 @@ def collect_closed_loop_layer_stats(
                     hidden_states.device,
                     hidden_states.shape[1],
                 )
-                layer_output = teacher_layer_forward(
+                teacher_outputs = teacher(
+                    input_ids=input_ids,
+                    attention_mask=attention_mask,
+                    output_hidden_states=True,
+                    use_cache=False,
+                )
+                teacher_next = teacher_outputs.hidden_states[layer_idx + 1]
+                teacher_layer_forward(
                     teacher,
                     teacher_layer,
                     hidden_states,
                     causal_mask,
                     position_ids,
                 )
-                block_target = layer_output - hidden_states
+                block_target = teacher_next - hidden_states
                 group_output = captured["attn_pre"]
                 batch_size, seq_len, _ = group_output.shape
                 group_output = group_output.reshape(

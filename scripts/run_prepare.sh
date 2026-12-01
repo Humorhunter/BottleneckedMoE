@@ -36,6 +36,9 @@ fi
 if [ "${USE_NARROW_OPROJ}" = "1" ]; then
     ARGS+=(--use-narrow-oproj)
 fi
+if [ "${USE_MOE}" != "1" ]; then
+    ARGS+=(--no-moe)
+fi
 
 torchrun \
     --nnodes="${NNODES}" \
