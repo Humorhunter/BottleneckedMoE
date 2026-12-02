@@ -63,11 +63,12 @@ def _load_local_dataset(source: str, split: str = "train", streaming: bool = Fal
 
 
 def _tokenize_batch(examples, tokenizer, text_key: str):
-    return tokenizer(
+    encoded = tokenizer(
         examples[text_key],
         add_special_tokens=False,
         return_attention_mask=False,
     )
+    return {"input_ids": encoded["input_ids"]}
 
 
 def _group_texts(examples, seq_len: int):

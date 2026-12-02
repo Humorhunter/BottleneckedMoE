@@ -50,22 +50,25 @@ def teacher_layer_forward(
     hidden_states: torch.Tensor,
     causal_mask: Optional[torch.Tensor],
     position_ids: torch.Tensor,
+    position_embeddings: Optional[Sequence[torch.Tensor]] = None,
 ) -> torch.Tensor:
     teacher_base = getattr(teacher, "model", teacher)
     teacher_dtype = next(teacher_layer.parameters()).dtype
     inputs = hidden_states.to(teacher_dtype)
-    position_embeddings = teacher_base.rotary_emb(inputs, position_ids)
+    if position_embeddings is None:
+        position_embeddings = teacher_base.rotary_emb(inputs, position_ids)
     if isinstance(position_embeddings, tuple):
         position_embeddings = tuple(
             embedding.to(teacher_dtype) for embedding in position_embeddings
         )
     mask = causal_mask.to(teacher_dtype) if causal_mask is not None else None
-    return teacher_layer(
+    output = teacher_layer(
         inputs,
         attention_mask=mask,
         position_embeddings=position_embeddings,
         use_cache=False,
-    )[0]
+    )
+    return output[0] if isinstance(output, tuple) else output
 
 
 def infer_student_config(

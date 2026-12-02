@@ -5,6 +5,8 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
 
 echo "[stage1] STAGE1_BATCH_SIZE=${STAGE1_BATCH_SIZE} STAGE1_GRAD_ACCUM=${STAGE1_GRAD_ACCUM} NUM_WORKERS=${NUM_WORKERS} NPROC_PER_NODE=${NPROC_PER_NODE} SEQ_LEN=${SEQ_LEN}"
 echo "[stage1] effective sequences/step=$((STAGE1_BATCH_SIZE * NPROC_PER_NODE * STAGE1_GRAD_ACCUM)), tokens/step=$((STAGE1_BATCH_SIZE * SEQ_LEN * NPROC_PER_NODE * STAGE1_GRAD_ACCUM))"
+echo "[stage1] carry mode: 1 teacher + 1 student layer per step, all layers updated each pass"
+echo "[stage1] passes=${STAGE1_EPOCHS_PER_LAYER} max_steps/pass=${STAGE1_MAX_STEPS_PER_LAYER:-none} fit_block=${STAGE1_FIT_BLOCK}"
 
 ARGS=(
     --student-dir "${STUDENT_DIR}"
@@ -24,6 +26,7 @@ ARGS=(
     --max-grad-norm "${STAGE1_MAX_GRAD_NORM}"
     --ridge "${RIDGE}"
     --fit-block-batches "${FIT_BLOCK_BATCHES}"
+    --save-every "${STAGE1_SAVE_EVERY}"
     --dtype "${DTYPE}"
     --seed "${SEED}"
     --log-every "${LOG_EVERY}"
@@ -47,6 +50,9 @@ if [ "${USE_MOE}" != "1" ]; then
 fi
 if [ "${TRAIN_ATTN}" = "1" ]; then
     ARGS+=(--train-attn)
+fi
+if [ "${STAGE1_FIT_BLOCK}" != "1" ]; then
+    ARGS+=(--skip-fit-block)
 fi
 LR_JSON="${STAGE1_LR_JSON}"
 if [ -z "${LR_JSON}" ] && [ -f "${LR_TEST_OUTPUT}" ]; then
