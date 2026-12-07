@@ -4,7 +4,8 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
 
 export TORCH_DIST_TIMEOUT_SECONDS="${TORCH_DIST_TIMEOUT_SECONDS:-3600}"
-echo "[eval] max_batches=${EVAL_MAX_BATCHES:-all} sync_every=${EVAL_SYNC_EVERY} timeout=${TORCH_DIST_TIMEOUT_SECONDS}s"
+echo "[quick-eval] post-training sanity check (not a benchmark)"
+echo "[quick-eval] student=${STAGE2_DIR} max_batches=${EVAL_MAX_BATCHES:-all} sync_every=${EVAL_SYNC_EVERY} timeout=${TORCH_DIST_TIMEOUT_SECONDS}s"
 
 ARGS=(
     --teacher "${TEACHER}"
@@ -33,6 +34,9 @@ fi
 if [ "${USE_MOE}" != "1" ]; then
     ARGS+=(--no-moe)
 fi
+if [ "${TRUST_REMOTE_CODE}" = "1" ]; then
+    ARGS+=(--trust-remote-code)
+fi
 
 torchrun \
     --nnodes="${NNODES}" \
@@ -40,4 +44,4 @@ torchrun \
     --node_rank="${NODE_RANK}" \
     --master_addr="${MASTER_ADDR}" \
     --master_port="${MASTER_PORT}" \
-    "${REPO_ROOT}/scripts/evaluate.py" "${ARGS[@]}" "$@"
+    "${REPO_ROOT}/scripts/quick_eval.py" "${ARGS[@]}" "$@"

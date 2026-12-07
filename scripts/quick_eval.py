@@ -21,7 +21,11 @@ from bottleneck_moe.tracking import start_tracking
 
 
 def parse_args():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Quick post-training sanity check: teacher vs student "
+        "next-token loss/PPL on a small subset. For real benchmark numbers "
+        "use scripts/run_lm_eval.sh (lm-evaluation-harness)."
+    )
     parser.add_argument("--teacher", type=str, required=True)
     parser.add_argument("--student-dir", type=str, default=None)
     parser.add_argument("--dataset", type=str, required=True)
