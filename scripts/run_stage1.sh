@@ -55,6 +55,7 @@ ARGS=(
     --epochs-per-layer "${STAGE1_EPOCHS_PER_LAYER}"
     --grad-accum-steps "${STAGE1_GRAD_ACCUM}"
     --lr "${STAGE1_LR}"
+    --warmup-steps "${STAGE1_WARMUP_STEPS}"
     --weight-decay "${STAGE1_WEIGHT_DECAY}"
     --max-grad-norm "${STAGE1_MAX_GRAD_NORM}"
     --ridge "${RIDGE}"
@@ -88,7 +89,7 @@ if [ "${STAGE1_FIT_BLOCK}" != "1" ]; then
     ARGS+=(--skip-fit-block)
 fi
 LR_JSON="${STAGE1_LR_JSON}"
-if [ -z "${LR_JSON}" ] && [ -f "${LR_TEST_OUTPUT}" ]; then
+if [ -z "${LR_JSON}" ] && [ "${STAGE1_USE_LR_JSON}" = "1" ] && [ -f "${LR_TEST_OUTPUT}" ]; then
     LR_JSON="${LR_TEST_OUTPUT}"
 fi
 if [ -n "${LR_JSON}" ]; then

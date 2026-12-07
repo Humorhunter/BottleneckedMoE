@@ -74,6 +74,7 @@ def parse_args():
     parser.add_argument("--log-every", type=int, default=10)
     parser.add_argument("--save-every", type=int, default=0)
     parser.add_argument("--grad-accum-steps", type=int, default=1)
+    parser.add_argument("--warmup-steps", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
 
@@ -222,6 +223,9 @@ def main():
     student_mask_dtype = autocast_dtype if use_bf16 else torch.float32
     epochs = max(1, args.epochs_per_layer)
     max_steps = args.max_steps_per_layer
+    warmup_steps = max(0, args.warmup_steps)
+    if max_steps is not None and max_steps > 0:
+        warmup_steps = min(warmup_steps, max_steps)
 
     global_step = 0
     log_step = 0
@@ -335,7 +339,15 @@ def main():
             if not is_boundary:
                 continue
 
+            if warmup_steps > 0:
+                warmup_scale = min(
+                    1.0, float(global_step + 1) / float(warmup_steps)
+                )
+            else:
+                warmup_scale = 1.0
             for layer_idx in range(num_layers):
+                for group in optimizers[layer_idx].param_groups:
+                    group["lr"] = layer_lrs[layer_idx] * warmup_scale
                 torch.nn.utils.clip_grad_norm_(
                     trainable_params[layer_idx], args.max_grad_norm
                 )
@@ -358,9 +370,17 @@ def main():
                         round(total_loss, 6),
                         "layers",
                         [round(value, 4) for value in layer_average],
+                        "warmup",
+                        round(warmup_scale, 4),
+                        "lr0",
+                        f"{layer_lrs[0] * warmup_scale:.3e}",
                         flush=True,
                     )
-                    payload = {"loss": total_loss, "epoch": epoch}
+                    payload = {
+                        "loss": total_loss,
+                        "epoch": epoch,
+                        "lr/warmup_scale": warmup_scale,
+                    }
                     for layer_idx, value in enumerate(layer_average):
                         payload[f"loss/layer_{layer_idx}"] = value
                     if global_step == 0:

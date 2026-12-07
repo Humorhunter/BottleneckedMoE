@@ -50,6 +50,7 @@ def parse_args():
     parser.add_argument("--bf16", action="store_true")
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--log-every", type=int, default=10)
+    parser.add_argument("--warmup-steps", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
 
@@ -111,6 +112,9 @@ def main():
         weight_decay=args.weight_decay,
     )
     student.train()
+    warmup_steps = max(0, args.warmup_steps)
+    if args.max_steps is not None and args.max_steps > 0:
+        warmup_steps = min(warmup_steps, args.max_steps)
     global_step = 0
     log_step = 0
     for epoch in range(args.epochs):
@@ -187,6 +191,15 @@ def main():
                         )
                         router_z_term = router_z_term + aux_losses["z"].detach()
 
+            if warmup_steps > 0:
+                warmup_scale = min(
+                    1.0, float(global_step + 1) / float(warmup_steps)
+                )
+            else:
+                warmup_scale = 1.0
+            for group in optimizer.param_groups:
+                group["lr"] = args.lr * warmup_scale
+
             loss.backward()
             grad_norm = torch.nn.utils.clip_grad_norm_(
                 model.parameters(), args.max_grad_norm
@@ -215,11 +228,15 @@ def main():
                     ),
                     "gnorm",
                     float(grad_norm),
+                    "warmup",
+                    round(warmup_scale, 4),
                     flush=True,
                 )
                 tracker.log(
                     {
                         "loss": float(loss.detach()),
+                        "lr": args.lr * warmup_scale,
+                        "lr/warmup_scale": warmup_scale,
                         "lm_loss": float(student_outputs["loss"].detach()),
                         "kl_loss": float(kl_loss.detach()),
                         "hidden_mse": float(hidden_mse_term.detach()),

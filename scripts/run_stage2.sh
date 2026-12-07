@@ -46,6 +46,7 @@ ARGS=(
     --num-proc "${NUM_PROC}"
     --epochs "${STAGE2_EPOCHS}"
     --lr "${STAGE2_LR}"
+    --warmup-steps "${STAGE2_WARMUP_STEPS}"
     --weight-decay "${STAGE2_WEIGHT_DECAY}"
     --max-grad-norm "${STAGE2_MAX_GRAD_NORM}"
     --temperature "${STAGE2_TEMPERATURE}"
