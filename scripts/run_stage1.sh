@@ -3,7 +3,12 @@ set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
 
-if [ "${AUTO_BATCH_SIZE}" = "1" ]; then
+if [ ! -f "${PREPARE_DIR}/student.pt" ]; then
+    echo "[stage1] ERROR: ${PREPARE_DIR}/student.pt not found; run run_prepare.sh first." >&2
+    exit 1
+fi
+
+if [ "${STAGE1_AUTO_BATCH_SIZE}" = "1" ]; then
     mkdir -p "${BATCH_PROBE_DIR}"
     BATCH_JSON="${BATCH_PROBE_DIR}/stage1.json"
     PROBE_ARGS=(
