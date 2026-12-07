@@ -205,7 +205,9 @@ def main():
 
     device = torch.device(args.device)
     if device.type == "cuda":
-        torch.cuda.set_device(device)
+        device_index = device.index if device.index is not None else 0
+        torch.cuda.set_device(device_index)
+        device = torch.device("cuda", device_index)
 
     torch.manual_seed(42)
     student, config, _, _ = load_student(
