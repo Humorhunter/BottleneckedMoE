@@ -1,4 +1,5 @@
 import argparse
+import json
 import math
 import os
 import sys
@@ -22,12 +23,13 @@ from bottleneck_moe.tracking import start_tracking
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Quick post-training sanity check: teacher vs student "
-        "next-token loss/PPL on a small subset. For real benchmark numbers "
-        "use scripts/run_lm_eval.sh (lm-evaluation-harness)."
+        description="Quick next-token loss/PPL sanity check on a small subset. "
+        "For real benchmark numbers use scripts/run_lm_eval.sh."
     )
-    parser.add_argument("--teacher", type=str, required=True)
-    parser.add_argument("--student-dir", type=str, default=None)
+    parser.add_argument("--tokenizer", type=str, required=True)
+    model_group = parser.add_mutually_exclusive_group(required=True)
+    model_group.add_argument("--student-dir", type=str, default=None)
+    model_group.add_argument("--teacher", action="store_true")
     parser.add_argument("--dataset", type=str, required=True)
     parser.add_argument("--split", type=str, default="train")
     parser.add_argument("--text-key", type=str, default="text")
@@ -42,8 +44,14 @@ def parse_args():
     parser.add_argument("--shuffle-buffer", type=int, default=10000)
     parser.add_argument("--no-moe", action="store_true")
     parser.add_argument("--device", type=str, default="cuda")
-    parser.add_argument("--dtype", type=str, default="bfloat16", choices=["float32", "bfloat16", "float16"])
+    parser.add_argument(
+        "--dtype",
+        type=str,
+        default="bfloat16",
+        choices=["float32", "bfloat16", "float16"],
+    )
     parser.add_argument("--trust-remote-code", action="store_true")
+    parser.add_argument("--output-path", type=str, default=None)
     return parser.parse_args()
 
 
@@ -88,7 +96,7 @@ def evaluate(model, dataloader, device, use_moe, max_batches=None, sync_every=50
     average_loss = float(
         reduced_loss.item() / max(reduced_tokens.item(), 1.0)
     )
-    return average_loss, math.exp(average_loss)
+    return average_loss, math.exp(average_loss), int(reduced_tokens.item())
 
 
 def main():
@@ -98,11 +106,10 @@ def main():
         device = torch.device("cuda", local_rank)
     else:
         device = torch.device("cpu")
-    dtype = getattr(torch, args.dtype)
     use_moe = not args.no_moe
     tracker = start_tracking(config=vars(args), group="BottleneckMoE", job_type="eval")
 
-    tokenizer = load_tokenizer(args.teacher, trust_remote_code=args.trust_remote_code)
+    tokenizer = load_tokenizer(args.tokenizer, trust_remote_code=args.trust_remote_code)
     dataloader, _ = build_lm_dataloader(
         args.dataset,
         tokenizer,
@@ -121,46 +128,66 @@ def main():
         shuffle_buffer=args.shuffle_buffer,
     )
 
-    teacher = AutoModelForCausalLM.from_pretrained(
-        args.teacher,
-        torch_dtype=dtype,
-        trust_remote_code=args.trust_remote_code,
-    ).to(device)
-    teacher_loss, teacher_ppl = evaluate(
-        teacher,
-        dataloader,
-        device,
-        use_moe=False,
-        max_batches=args.max_batches,
-        sync_every=args.sync_every,
-    )
-    if is_main_process():
-        print("teacher", teacher_loss, teacher_ppl, flush=True)
-        tracker.log(
-            {"teacher_loss": teacher_loss, "teacher_ppl": teacher_ppl},
-            step=0,
-        )
-
-    if args.student_dir is not None:
-        student, _, _, _ = load_student(
+    if args.teacher:
+        model_label = "teacher"
+        model = AutoModelForCausalLM.from_pretrained(
+            args.tokenizer,
+            torch_dtype=getattr(torch, args.dtype),
+            trust_remote_code=args.trust_remote_code,
+        ).to(device)
+        eval_use_moe = False
+    else:
+        model_label = "student"
+        model, _, _, _ = load_student(
             args.student_dir,
             device=device,
             dtype=torch.float32,
         )
-        student_loss, student_ppl = evaluate(
-            student,
-            dataloader,
-            device,
-            use_moe=use_moe,
-            max_batches=args.max_batches,
-            sync_every=args.sync_every,
+        eval_use_moe = use_moe
+
+    loss, ppl, tokens = evaluate(
+        model,
+        dataloader,
+        device,
+        use_moe=eval_use_moe,
+        max_batches=args.max_batches,
+        sync_every=args.sync_every,
+    )
+    payload = {
+        "model": model_label,
+        "loss": loss,
+        "ppl": ppl,
+        "tokens": tokens,
+        "dataset": args.dataset,
+        "split": args.split,
+        "seq_len": args.seq_len,
+        "batch_size": args.batch_size,
+        "max_batches": args.max_batches,
+        "max_samples": args.max_samples,
+        "streaming": args.streaming,
+        "world_size": world_size,
+    }
+    if args.teacher:
+        payload["teacher"] = args.tokenizer
+    else:
+        payload["student_dir"] = args.student_dir
+
+    if is_main_process():
+        print(model_label, loss, ppl, tokens, flush=True)
+        tracker.log(
+            {
+                f"{model_label}_loss": loss,
+                f"{model_label}_ppl": ppl,
+                f"{model_label}_tokens": tokens,
+            },
+            step=0,
         )
-        if is_main_process():
-            print("student", student_loss, student_ppl, flush=True)
-            tracker.log(
-                {"student_loss": student_loss, "student_ppl": student_ppl},
-                step=1,
-            )
+        if args.output_path:
+            os.makedirs(args.output_path, exist_ok=True)
+            with open(os.path.join(args.output_path, "results.json"), "w") as handle:
+                json.dump(payload, handle, indent=2)
+            with open(os.path.join(args.output_path, "run_config.json"), "w") as handle:
+                json.dump(vars(args), handle, indent=2)
 
     tracker.finish()
     destroy_distributed()

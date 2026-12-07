@@ -2,8 +2,8 @@
 
 The student is a custom ``nn.Module`` + ``student.pt`` bundle, not a
 HuggingFace ``AutoModelForCausalLM`` directory, so we expose it through a
-small ``lm_eval.api.model.LM`` adapter.  The teacher can be evaluated with
-the standard ``lm_eval --model hf`` CLI (see ``scripts/run_lm_eval.sh``).
+small ``lm_eval.api.model.LM`` adapter.  Only the student is evaluated;
+the original Qwen path is used solely as the tokenizer source.
 """
 
 import argparse
@@ -126,7 +126,7 @@ class StudentLM(LM):
         # Match HFLM._encode_pair: strip trailing spaces from the context,
         # prepend them to the continuation, then derive the continuation
         # tokens by slicing the tokenized whole string.  This keeps BPE
-        # boundary merges identical to the teacher's scoring.
+        # boundary merges identical to the reference scoring.
         n_spaces = len(context) - len(context.rstrip())
         if n_spaces > 0:
             continuation = context[-n_spaces:] + continuation
@@ -306,7 +306,7 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="Evaluate a Bottleneck-MoE student with lm-evaluation-harness."
     )
-    parser.add_argument("--teacher", type=str, required=True, help="tokenizer source")
+    parser.add_argument("--tokenizer", type=str, required=True)
     parser.add_argument("--student-dir", type=str, required=True)
     parser.add_argument("--tasks", type=str, default="hellaswag")
     parser.add_argument("--num-fewshot", type=int, default=0)
@@ -336,7 +336,7 @@ def main():
     student.eval()
 
     tokenizer = AutoTokenizer.from_pretrained(
-        args.teacher, trust_remote_code=args.trust_remote_code
+        args.tokenizer, trust_remote_code=args.trust_remote_code
     )
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id

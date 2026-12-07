@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export NEW_RUN="${NEW_RUN:-1}"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
 
-echo "[run_all] RUN_DATE=${RUN_DATE}"
-echo "[run_all] student=${STUDENT_DIR}"
+echo "[run_all] RUN_ID=${RUN_ID} RUN_DIR=${RUN_DIR}"
+echo "[run_all] prepare=${PREPARE_DIR}"
 echo "[run_all] stage1=${STAGE1_DIR}"
 echo "[run_all] stage2=${STAGE2_DIR}"
+echo "[run_all] quick_eval=${QUICK_EVAL_DIR}"
 echo "[run_all] lm_eval=${LM_EVAL_DIR}"
 
 bash "${SCRIPT_DIR}/run_prepare.sh"

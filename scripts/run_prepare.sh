@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export NEW_RUN="${NEW_RUN:-1}"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
 
 ARGS=(
@@ -8,7 +9,7 @@ ARGS=(
     --dataset "${DATASET}"
     --split "${DATASET_SPLIT}"
     --text-key "${TEXT_KEY}"
-    --output-dir "${STUDENT_DIR}"
+    --output-dir "${PREPARE_DIR}"
     --seq-len "${SEQ_LEN}"
     --batch-size "${BATCH_SIZE}"
     --num-workers "${NUM_WORKERS}"

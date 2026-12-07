@@ -9,7 +9,7 @@ echo "[stage1] carry mode: 1 teacher + 1 student layer per step, all layers upda
 echo "[stage1] passes=${STAGE1_EPOCHS_PER_LAYER} max_steps/pass=${STAGE1_MAX_STEPS_PER_LAYER:-none} fit_block=${STAGE1_FIT_BLOCK}"
 
 ARGS=(
-    --student-dir "${STUDENT_DIR}"
+    --student-dir "${PREPARE_DIR}"
     --teacher "${TEACHER}"
     --dataset "${DATASET}"
     --split "${DATASET_SPLIT}"

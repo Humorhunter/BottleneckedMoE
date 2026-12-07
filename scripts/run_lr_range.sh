@@ -8,7 +8,7 @@ export CUDA_VISIBLE_DEVICES="${LR_TEST_GPU:-0}"
 echo "[lr-test] min=${LR_TEST_MIN_LR} max=${LR_TEST_MAX_LR} steps=${LR_TEST_STEPS} batch=${LR_TEST_BATCH_SIZE} layers='${LR_TEST_LAYERS:-all}' gpu=${CUDA_VISIBLE_DEVICES}"
 
 ARGS=(
-    --student-dir "${STUDENT_DIR}"
+    --student-dir "${PREPARE_DIR}"
     --teacher "${TEACHER}"
     --dataset "${DATASET}"
     --split "${DATASET_SPLIT}"

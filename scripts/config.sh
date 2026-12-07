@@ -6,6 +6,7 @@ export REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 export PYTHONPATH="${REPO_ROOT}:${PYTHONPATH:-}"
 
 export TEACHER="${TEACHER:-/home/rootroot/models/Qwen3-0.6B-Base}"
+export TOKENIZER="${TOKENIZER:-${TEACHER}}"
 export DATASET="${DATASET:-/data/fineweb-edu/sample/10BT}"
 export DATASET_SPLIT="${DATASET_SPLIT:-train}"
 export TEXT_KEY="${TEXT_KEY:-text}"
@@ -41,11 +42,53 @@ export SEED="${SEED:-42}"
 export LOG_EVERY="${LOG_EVERY:-10}"
 
 export OUTPUT_ROOT="${OUTPUT_ROOT:-${DATA_ROOT}/output}"
-export RUN_DATE="${RUN_DATE:-$(date +%Y%m%d)}"
-export STUDENT_DIR="${STUDENT_DIR:-${OUTPUT_ROOT}/student_${RUN_DATE}}"
-export STAGE1_DIR="${STAGE1_DIR:-${OUTPUT_ROOT}/stage1_${RUN_DATE}}"
-export STAGE2_DIR="${STAGE2_DIR:-${OUTPUT_ROOT}/stage2_${RUN_DATE}}"
-export LM_EVAL_DIR="${LM_EVAL_DIR:-${OUTPUT_ROOT}/lm_eval_${RUN_DATE}}"
+
+_latest_run_id() {
+    local max=0 dir name value
+    for dir in "${OUTPUT_ROOT}"/*; do
+        [ -d "${dir}" ] || continue
+        name="$(basename "${dir}")"
+        case "${name}" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        value=$((10#${name}))
+        if [ "${value}" -gt "${max}" ]; then
+            max="${value}"
+        fi
+    done
+    printf '%s' "${max}"
+}
+
+export LATEST_RUN_ID="$(_latest_run_id)"
+export NEXT_RUN_ID=$((LATEST_RUN_ID + 1))
+if [ -z "${RUN_ID:-}" ]; then
+    if [ "${NEW_RUN:-0}" = "1" ]; then
+        export RUN_ID="${NEXT_RUN_ID}"
+    elif [ "${LATEST_RUN_ID}" -gt 0 ]; then
+        export RUN_ID="${LATEST_RUN_ID}"
+    else
+        export RUN_ID=1
+    fi
+else
+    export RUN_ID
+fi
+export RUN_DIR="${RUN_DIR:-${OUTPUT_ROOT}/${RUN_ID}}"
+export PREPARE_DIR="${PREPARE_DIR:-${STUDENT_DIR:-${RUN_DIR}/prepare}}"
+export STUDENT_DIR="${STUDENT_DIR:-${PREPARE_DIR}}"
+export STAGE1_DIR="${STAGE1_DIR:-${RUN_DIR}/stage1}"
+export STAGE2_DIR="${STAGE2_DIR:-${RUN_DIR}/stage2}"
+export QUICK_EVAL_DIR="${QUICK_EVAL_DIR:-${RUN_DIR}/quick_eval}"
+export LM_EVAL_DIR="${LM_EVAL_DIR:-${RUN_DIR}/lm_eval}"
+export EVAL_STAGES="${EVAL_STAGES:-prepare stage1 stage2}"
+
+stage_model_dir() {
+    case "$1" in
+        prepare) printf '%s' "${PREPARE_DIR}" ;;
+        stage1) printf '%s' "${STAGE1_DIR}" ;;
+        stage2) printf '%s' "${STAGE2_DIR}" ;;
+        *) return 1 ;;
+    esac
+}
 
 export KEEP_GROUPS="${KEEP_GROUPS:-2}"
 export NUM_EXPERTS="${NUM_EXPERTS:-8}"
@@ -80,7 +123,7 @@ export LR_TEST_LAYERS="${LR_TEST_LAYERS:-}"
 export LR_TEST_BATCH_SIZE="${LR_TEST_BATCH_SIZE:-16}"
 export LR_TEST_LOSS_TOLERANCE="${LR_TEST_LOSS_TOLERANCE:-0.05}"
 export LR_TEST_UPDATE_RATIO_LIMIT="${LR_TEST_UPDATE_RATIO_LIMIT:-0.05}"
-export LR_TEST_OUTPUT="${LR_TEST_OUTPUT:-${OUTPUT_ROOT}/lr_recommendations.json}"
+export LR_TEST_OUTPUT="${LR_TEST_OUTPUT:-${RUN_DIR}/lr_recommendations.json}"
 
 export STAGE2_EPOCHS="${STAGE2_EPOCHS:-1}"
 export STAGE2_MAX_STEPS="${STAGE2_MAX_STEPS:-}"
@@ -98,7 +141,6 @@ export TRUST_REMOTE_CODE="${TRUST_REMOTE_CODE:-0}"
 
 export RUN_LM_EVAL="${RUN_LM_EVAL:-1}"
 export LM_EVAL_PYTHON="${LM_EVAL_PYTHON:-python}"
-export LM_EVAL_BIN="${LM_EVAL_BIN:-lm_eval}"
 export LM_EVAL_TASKS="${LM_EVAL_TASKS:-hellaswag,arc_easy,arc_challenge,piqa,winogrande,boolq}"
 export LM_EVAL_NUM_FEWSHOT="${LM_EVAL_NUM_FEWSHOT:-0}"
 export LM_EVAL_TEACHER_BATCH_SIZE="${LM_EVAL_TEACHER_BATCH_SIZE:-auto}"
