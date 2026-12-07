@@ -355,7 +355,11 @@ def main():
                 optimizers[layer_idx].zero_grad(set_to_none=True)
 
             step_in_epoch += 1
-            if step_in_epoch == 1 or global_step % args.log_every == 0:
+            if (
+                step_in_epoch == 1
+                or global_step % args.log_every == 0
+                or (warmup_steps > 0 and global_step < warmup_steps)
+            ):
                 layer_average = [
                     float(value) / accum_steps for value in layer_loss_sum
                 ]
@@ -380,12 +384,12 @@ def main():
                         "loss": total_loss,
                         "epoch": epoch,
                         "lr/warmup_scale": warmup_scale,
+                        "lr/mean": sum(layer_lrs) * warmup_scale / len(layer_lrs),
                     }
                     for layer_idx, value in enumerate(layer_average):
                         payload[f"loss/layer_{layer_idx}"] = value
-                    if global_step == 0:
-                        for layer_idx, value in enumerate(layer_lrs):
-                            payload[f"lr/layer_{layer_idx}"] = value
+                    for layer_idx, base_lr in enumerate(layer_lrs):
+                        payload[f"lr/layer_{layer_idx}"] = base_lr * warmup_scale
                     tracker.log(payload, step=log_step)
                     log_step += 1
             if device.type == "cuda" and (
