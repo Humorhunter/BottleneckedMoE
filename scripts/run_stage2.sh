@@ -20,6 +20,7 @@ if [ "${STAGE2_AUTO_BATCH_SIZE}" = "1" ]; then
         --dtype "${DTYPE}"
         --max-batch "${BATCH_PROBE_MAX}"
         --min-batch "${BATCH_PROBE_MIN}"
+        --min-delta "${BATCH_PROBE_MIN_DELTA}"
         --safety "${BATCH_PROBE_SAFETY}"
         --output "${BATCH_JSON}"
     )

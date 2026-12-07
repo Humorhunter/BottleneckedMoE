@@ -33,7 +33,13 @@ def parse_args():
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--min-batch", type=int, default=1)
     parser.add_argument("--max-batch", type=int, default=128)
-    parser.add_argument("--safety", type=float, default=0.9)
+    parser.add_argument(
+        "--min-delta",
+        type=int,
+        default=16,
+        help="stop binary search once the good/bad gap is at most this value",
+    )
+    parser.add_argument("--safety", type=float, default=0.8)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--output", default="")
     return parser.parse_args()
@@ -199,6 +205,8 @@ def main():
         raise SystemExit("--max-batch must be >= --min-batch")
     if not 0.0 < args.safety <= 1.0:
         raise SystemExit("--safety must be in (0, 1]")
+    if args.min_delta < 1:
+        raise SystemExit("--min-delta must be >= 1")
 
     if args.device.startswith("cuda") and not torch.cuda.is_available():
         raise SystemExit("CUDA is not available; use --device cpu only for smoke tests")
@@ -275,10 +283,8 @@ def main():
 
     student.train()
     tested = []
-    last_oom = None
 
     def attempt(batch_size):
-        nonlocal last_oom
         if device.type == "cuda":
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats()
@@ -289,7 +295,6 @@ def main():
             if "out of memory" not in str(exc).lower():
                 raise
             ok = False
-            last_oom = batch_size
             zero_grad()
             gc.collect()
             if device.type == "cuda":
@@ -315,14 +320,21 @@ def main():
         return ok
 
     good = 0
+    bad = None
     candidate = args.min_batch
     while candidate <= args.max_batch:
         if attempt(candidate):
             good = candidate
             if candidate == args.max_batch:
+                bad = None
                 break
-            candidate = min(candidate * 2, args.max_batch)
+            next_candidate = min(candidate * 2, args.max_batch)
+            if next_candidate == candidate:
+                bad = None
+                break
+            candidate = next_candidate
         else:
+            bad = candidate
             break
 
     if good == 0:
@@ -330,18 +342,37 @@ def main():
             f"even batch={args.min_batch} failed; lower --seq-len or use a smaller model"
         )
 
-    if good < args.max_batch and last_oom is not None:
-        low = good + 1
-        high = last_oom - 1
-        while low <= high:
-            mid = (low + high) // 2
+    if bad is not None:
+        while bad - good > args.min_delta:
+            mid = (good + bad) // 2
             if attempt(mid):
                 good = mid
-                low = mid + 1
             else:
-                high = mid - 1
+                bad = mid
 
-    recommended = max(1, int(good * args.safety))
+    max_safe_peak = None
+    for entry in tested:
+        if entry["batch_size"] == good and entry["ok"]:
+            max_safe_peak = entry["peak_gib"]
+            break
+
+    if max_safe_peak is None or max_safe_peak <= 0.0:
+        memory_budget = None
+        recommended = good
+    else:
+        memory_budget = max_safe_peak * args.safety
+        within_budget = [
+            entry
+            for entry in tested
+            if entry["ok"] and entry["peak_gib"] <= memory_budget
+        ]
+        if within_budget:
+            recommended = max(entry["batch_size"] for entry in within_budget)
+        else:
+            recommended = min(
+                entry["batch_size"] for entry in tested if entry["ok"]
+            )
+
     payload = {
         "stage": args.stage,
         "device": str(device),
@@ -350,8 +381,13 @@ def main():
         "seq_len": args.seq_len,
         "min_batch": args.min_batch,
         "max_batch": args.max_batch,
+        "min_delta": args.min_delta,
         "safety": args.safety,
         "max_safe_batch": good,
+        "max_safe_peak_gib": max_safe_peak,
+        "memory_budget_gib": (
+            round(memory_budget, 3) if memory_budget is not None else None
+        ),
         "recommended_batch_size": recommended,
         "tested": tested,
     }
@@ -360,8 +396,9 @@ def main():
         with open(args.output, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
     print(
-        f"[batch-probe] max_safe={good} recommended={recommended} "
-        f"safety={args.safety}",
+        f"[batch-probe] max_safe={good} max_safe_peak_gib={max_safe_peak} "
+        f"memory_budget_gib={payload['memory_budget_gib']} "
+        f"recommended={recommended} safety={args.safety} min_delta={args.min_delta}",
         flush=True,
     )
 
