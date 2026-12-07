@@ -33,6 +33,7 @@ def parse_args():
     parser.add_argument("--num-proc", type=int, default=8)
     parser.add_argument("--max-samples", type=int, default=None)
     parser.add_argument("--max-batches", type=int, default=None)
+    parser.add_argument("--sync-every", type=int, default=50)
     parser.add_argument("--streaming", action="store_true")
     parser.add_argument("--shuffle-buffer", type=int, default=10000)
     parser.add_argument("--no-moe", action="store_true")
@@ -43,10 +44,13 @@ def parse_args():
 
 
 @torch.no_grad()
-def evaluate(model, dataloader, device, use_moe, max_batches=None):
+def evaluate(model, dataloader, device, use_moe, max_batches=None, sync_every=50):
     model.eval()
-    total_loss = torch.zeros(1, device=device, dtype=torch.float64)
-    total_tokens = torch.zeros(1, device=device, dtype=torch.float64)
+    loss_sum = torch.zeros(1, device=device, dtype=torch.float64)
+    token_sum = torch.zeros(1, device=device, dtype=torch.float64)
+    reduced_loss = torch.zeros(1, device=device, dtype=torch.float64)
+    reduced_tokens = torch.zeros(1, device=device, dtype=torch.float64)
+    sync_every = max(1, int(sync_every))
     for batch_idx, batch in enumerate(dataloader):
         if max_batches is not None and batch_idx >= max_batches:
             break
@@ -62,13 +66,24 @@ def evaluate(model, dataloader, device, use_moe, max_batches=None):
             kwargs["use_moe"] = use_moe
         outputs = model(**kwargs)
         loss = outputs["loss"] if isinstance(outputs, dict) else outputs.loss
-        tokens = (labels[:, 1:] != -100).sum().item()
-        total_loss += float(loss) * tokens
-        total_tokens += tokens
+        tokens = (labels[:, 1:] != -100).sum().to(torch.float64)
+        loss_sum += loss.detach().to(torch.float64) * tokens
+        token_sum += tokens
+        if is_distributed() and (batch_idx + 1) % sync_every == 0:
+            all_reduce_sum(loss_sum)
+            all_reduce_sum(token_sum)
+            reduced_loss += loss_sum
+            reduced_tokens += token_sum
+            loss_sum.zero_()
+            token_sum.zero_()
     if is_distributed():
-        all_reduce_sum(total_loss)
-        all_reduce_sum(total_tokens)
-    average_loss = float(total_loss.item() / max(total_tokens.item(), 1.0))
+        all_reduce_sum(loss_sum)
+        all_reduce_sum(token_sum)
+    reduced_loss += loss_sum
+    reduced_tokens += token_sum
+    average_loss = float(
+        reduced_loss.item() / max(reduced_tokens.item(), 1.0)
+    )
     return average_loss, math.exp(average_loss)
 
 
@@ -113,6 +128,7 @@ def main():
         device,
         use_moe=False,
         max_batches=args.max_batches,
+        sync_every=args.sync_every,
     )
     if is_main_process():
         print("teacher", teacher_loss, teacher_ppl, flush=True)
@@ -133,6 +149,7 @@ def main():
             device,
             use_moe=use_moe,
             max_batches=args.max_batches,
+            sync_every=args.sync_every,
         )
         if is_main_process():
             print("student", student_loss, student_ppl, flush=True)

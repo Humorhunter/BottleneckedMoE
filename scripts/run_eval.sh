@@ -3,6 +3,9 @@ set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
 
+export TORCH_DIST_TIMEOUT_SECONDS="${TORCH_DIST_TIMEOUT_SECONDS:-3600}"
+echo "[eval] max_batches=${EVAL_MAX_BATCHES:-all} sync_every=${EVAL_SYNC_EVERY} timeout=${TORCH_DIST_TIMEOUT_SECONDS}s"
+
 ARGS=(
     --teacher "${TEACHER}"
     --student-dir "${STAGE2_DIR}"
@@ -15,6 +18,7 @@ ARGS=(
     --num-proc "${NUM_PROC}"
     --dtype "${DTYPE}"
     --shuffle-buffer "${SHUFFLE_BUFFER}"
+    --sync-every "${EVAL_SYNC_EVERY}"
 )
 
 if [ -n "${MAX_SAMPLES}" ]; then

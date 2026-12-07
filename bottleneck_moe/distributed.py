@@ -1,3 +1,4 @@
+import datetime
 import os
 
 import torch
@@ -9,7 +10,11 @@ def init_distributed():
     if world_size_env <= 1:
         return 0, 1, 0
     backend = "nccl" if torch.cuda.is_available() else "gloo"
-    dist.init_process_group(backend=backend)
+    timeout_seconds = int(os.environ.get("TORCH_DIST_TIMEOUT_SECONDS", "600"))
+    dist.init_process_group(
+        backend=backend,
+        timeout=datetime.timedelta(seconds=timeout_seconds),
+    )
     rank = dist.get_rank()
     world_size = dist.get_world_size()
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
