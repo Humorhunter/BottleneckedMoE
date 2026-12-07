@@ -10,6 +10,7 @@ echo "[run_all] stage1=${STAGE1_DIR}"
 echo "[run_all] stage2=${STAGE2_DIR}"
 echo "[run_all] quick_eval=${QUICK_EVAL_DIR}"
 echo "[run_all] lm_eval=${LM_EVAL_DIR}"
+echo "[run_all] auto_batch_size=${AUTO_BATCH_SIZE} probe_max=${BATCH_PROBE_MAX}"
 
 bash "${SCRIPT_DIR}/run_prepare.sh"
 if [ "${RUN_LR_TEST}" = "1" ]; then

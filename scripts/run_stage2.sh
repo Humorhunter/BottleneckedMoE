@@ -3,6 +3,36 @@ set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
 
+if [ "${AUTO_BATCH_SIZE}" = "1" ]; then
+    mkdir -p "${BATCH_PROBE_DIR}"
+    BATCH_JSON="${BATCH_PROBE_DIR}/stage2.json"
+    PROBE_ARGS=(
+        --stage stage2
+        --student-dir "${STAGE1_DIR}"
+        --teacher "${TEACHER}"
+        --seq-len "${SEQ_LEN}"
+        --device "${BATCH_PROBE_DEVICE}"
+        --dtype "${DTYPE}"
+        --max-batch "${BATCH_PROBE_MAX}"
+        --min-batch "${BATCH_PROBE_MIN}"
+        --safety "${BATCH_PROBE_SAFETY}"
+        --output "${BATCH_JSON}"
+    )
+    if [ "${BF16}" = "1" ]; then
+        PROBE_ARGS+=(--bf16)
+    fi
+    if [ "${USE_MOE}" != "1" ]; then
+        PROBE_ARGS+=(--no-moe)
+    fi
+    if [ "${TRUST_REMOTE_CODE}" = "1" ]; then
+        PROBE_ARGS+=(--trust-remote-code)
+    fi
+    "${PYTHON_BIN}" "${REPO_ROOT}/scripts/probe_batch_size.py" "${PROBE_ARGS[@]}"
+    BATCH_SIZE="$("${PYTHON_BIN}" -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["recommended_batch_size"]))' "${BATCH_JSON}")"
+    export BATCH_SIZE
+    echo "[stage2] auto batch size=${BATCH_SIZE} (${BATCH_JSON})"
+fi
+
 ARGS=(
     --student-dir "${STAGE1_DIR}"
     --teacher "${TEACHER}"

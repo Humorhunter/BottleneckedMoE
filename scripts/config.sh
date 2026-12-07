@@ -4,6 +4,7 @@ set -euo pipefail
 export SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 export PYTHONPATH="${REPO_ROOT}:${PYTHONPATH:-}"
+export PYTHON_BIN="${PYTHON_BIN:-python}"
 
 export TEACHER="${TEACHER:-/home/rootroot/models/Qwen3-0.6B-Base}"
 export TOKENIZER="${TOKENIZER:-${TEACHER}}"
@@ -80,6 +81,13 @@ export STAGE2_DIR="${STAGE2_DIR:-${RUN_DIR}/stage2}"
 export QUICK_EVAL_DIR="${QUICK_EVAL_DIR:-${RUN_DIR}/quick_eval}"
 export LM_EVAL_DIR="${LM_EVAL_DIR:-${RUN_DIR}/lm_eval}"
 export EVAL_STAGES="${EVAL_STAGES:-prepare stage1 stage2}"
+
+export AUTO_BATCH_SIZE="${AUTO_BATCH_SIZE:-0}"
+export BATCH_PROBE_MIN="${BATCH_PROBE_MIN:-1}"
+export BATCH_PROBE_MAX="${BATCH_PROBE_MAX:-2048}"
+export BATCH_PROBE_SAFETY="${BATCH_PROBE_SAFETY:-0.9}"
+export BATCH_PROBE_DEVICE="${BATCH_PROBE_DEVICE:-cuda}"
+export BATCH_PROBE_DIR="${BATCH_PROBE_DIR:-${RUN_DIR}/batch_probe}"
 
 stage_model_dir() {
     case "$1" in

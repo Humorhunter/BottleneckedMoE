@@ -3,6 +3,39 @@ set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.sh"
 
+if [ "${AUTO_BATCH_SIZE}" = "1" ]; then
+    mkdir -p "${BATCH_PROBE_DIR}"
+    BATCH_JSON="${BATCH_PROBE_DIR}/stage1.json"
+    PROBE_ARGS=(
+        --stage stage1
+        --student-dir "${PREPARE_DIR}"
+        --teacher "${TEACHER}"
+        --seq-len "${SEQ_LEN}"
+        --device "${BATCH_PROBE_DEVICE}"
+        --dtype "${DTYPE}"
+        --max-batch "${BATCH_PROBE_MAX}"
+        --min-batch "${BATCH_PROBE_MIN}"
+        --safety "${BATCH_PROBE_SAFETY}"
+        --output "${BATCH_JSON}"
+    )
+    if [ "${BF16}" = "1" ]; then
+        PROBE_ARGS+=(--bf16)
+    fi
+    if [ "${USE_MOE}" != "1" ]; then
+        PROBE_ARGS+=(--no-moe)
+    fi
+    if [ "${TRAIN_ATTN}" = "1" ]; then
+        PROBE_ARGS+=(--train-attn)
+    fi
+    if [ "${TRUST_REMOTE_CODE}" = "1" ]; then
+        PROBE_ARGS+=(--trust-remote-code)
+    fi
+    "${PYTHON_BIN}" "${REPO_ROOT}/scripts/probe_batch_size.py" "${PROBE_ARGS[@]}"
+    STAGE1_BATCH_SIZE="$("${PYTHON_BIN}" -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["recommended_batch_size"]))' "${BATCH_JSON}")"
+    export STAGE1_BATCH_SIZE
+    echo "[stage1] auto batch size=${STAGE1_BATCH_SIZE} (${BATCH_JSON})"
+fi
+
 echo "[stage1] STAGE1_BATCH_SIZE=${STAGE1_BATCH_SIZE} STAGE1_GRAD_ACCUM=${STAGE1_GRAD_ACCUM} NUM_WORKERS=${NUM_WORKERS} NPROC_PER_NODE=${NPROC_PER_NODE} SEQ_LEN=${SEQ_LEN}"
 echo "[stage1] effective sequences/step=$((STAGE1_BATCH_SIZE * NPROC_PER_NODE * STAGE1_GRAD_ACCUM)), tokens/step=$((STAGE1_BATCH_SIZE * SEQ_LEN * NPROC_PER_NODE * STAGE1_GRAD_ACCUM))"
 echo "[stage1] carry mode: 1 teacher + 1 student layer per step, all layers updated each pass"
