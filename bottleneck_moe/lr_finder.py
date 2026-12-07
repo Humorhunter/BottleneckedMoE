@@ -3,9 +3,9 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 import torch
-import torch.nn.functional as F
 
 from .compression import LayerHiddenCapture
+from .losses import masked_mse_loss
 from .modeling import make_causal_mask
 
 
@@ -198,7 +198,7 @@ def lr_range_test(
                 causal_mask,
                 use_moe=use_moe,
             )
-            loss = F.mse_loss(next_hidden.float(), teacher_hidden.float())
+            loss = masked_mse_loss(next_hidden, teacher_hidden, attention_mask)
             if aux_losses is not None:
                 loss = loss + config.router_aux_loss_coef * aux_losses["balance"]
                 loss = loss + config.router_z_loss_coef * aux_losses["z"]

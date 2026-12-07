@@ -6,7 +6,6 @@ import os
 import sys
 
 import torch
-import torch.nn.functional as F
 from transformers import AutoModelForCausalLM
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -26,6 +25,7 @@ from bottleneck_moe.distributed import (
     is_distributed,
     is_main_process,
 )
+from bottleneck_moe.losses import masked_mse_loss
 from bottleneck_moe.modeling import make_causal_mask
 from bottleneck_moe.tracking import start_tracking
 
@@ -306,7 +306,9 @@ def main():
                             student_mask,
                             use_moe=use_moe,
                         )
-                        loss = F.mse_loss(student_next.float(), teacher_next.float())
+                        loss = masked_mse_loss(
+                            student_next, teacher_next, attention_mask
+                        )
                         if aux_losses is not None:
                             loss = loss + config.router_aux_loss_coef * aux_losses["balance"]
                             loss = loss + config.router_z_loss_coef * aux_losses["z"]

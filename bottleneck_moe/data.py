@@ -71,17 +71,21 @@ def _tokenize_batch(examples, tokenizer, text_key: str):
     return {"input_ids": encoded["input_ids"]}
 
 
-def _group_texts(examples, seq_len: int):
-    concatenated = []
+def _group_texts(examples, seq_len: int, pad_token_id: int = 0):
+    input_ids = []
+    attention_mask = []
     for values in examples["input_ids"]:
-        concatenated.extend(values)
-    total = (len(concatenated) // seq_len) * seq_len
-    concatenated = concatenated[:total]
-    input_ids = [
-        concatenated[index : index + seq_len]
-        for index in range(0, total, seq_len)
-    ]
-    return {"input_ids": input_ids}
+        length = len(values)
+        if length == 0:
+            continue
+        padded_length = ((length + seq_len - 1) // seq_len) * seq_len
+        pad_length = padded_length - length
+        tokens = list(values) + [pad_token_id] * pad_length
+        mask = [1] * length + [0] * pad_length
+        for start in range(0, padded_length, seq_len):
+            input_ids.append(tokens[start : start + seq_len])
+            attention_mask.append(mask[start : start + seq_len])
+    return {"input_ids": input_ids, "attention_mask": attention_mask}
 
 
 def build_lm_dataset(
@@ -95,7 +99,19 @@ def build_lm_dataset(
     streaming: bool = False,
 ):
     dataset = _load_local_dataset(source, split=split, streaming=streaming)
-    features = Features({"input_ids": Sequence(Value("int32"))})
+    tokenize_features = Features({"input_ids": Sequence(Value("int32"))})
+    grouped_features = Features(
+        {
+            "input_ids": Sequence(Value("int32")),
+            "attention_mask": Sequence(Value("int8")),
+        }
+    )
+    pad_token_id = (
+        tokenizer.pad_token_id
+        if tokenizer.pad_token_id is not None
+        else (tokenizer.eos_token_id or 0)
+    )
+    group_fn = partial(_group_texts, seq_len=seq_len, pad_token_id=pad_token_id)
     streaming = streaming and isinstance(dataset, IterableDataset)
 
     if streaming:
@@ -105,13 +121,13 @@ def build_lm_dataset(
             lambda examples: _tokenize_batch(examples, tokenizer, text_key),
             batched=True,
             remove_columns=dataset.column_names,
-            features=features,
+            features=tokenize_features,
         )
         dataset = dataset.map(
-            lambda examples: _group_texts(examples, seq_len),
+            group_fn,
             batched=True,
             remove_columns=["input_ids"],
-            features=features,
+            features=grouped_features,
         )
         return dataset
 
@@ -122,14 +138,14 @@ def build_lm_dataset(
         lambda examples: _tokenize_batch(examples, tokenizer, text_key),
         batched=True,
         remove_columns=dataset.column_names,
-        features=features,
+        features=tokenize_features,
         num_proc=num_proc,
     )
     dataset = dataset.map(
-        lambda examples: _group_texts(examples, seq_len),
+        group_fn,
         batched=True,
         remove_columns=dataset.column_names,
-        features=features,
+        features=grouped_features,
         num_proc=num_proc,
     )
     return dataset
@@ -142,11 +158,17 @@ def collate_lm_batch(examples, pad_token_id: int = 0) -> Dict[str, torch.Tensor]
     labels = torch.full((batch_size, max_length), -100, dtype=torch.long)
     attention_mask = torch.zeros((batch_size, max_length), dtype=torch.long)
     for row, example in enumerate(examples):
-        length = len(example["input_ids"])
         tokens = torch.tensor(example["input_ids"], dtype=torch.long)
+        length = tokens.numel()
         input_ids[row, :length] = tokens
-        labels[row, :length] = tokens
-        attention_mask[row, :length] = 1
+        if example.get("attention_mask") is not None:
+            mask = torch.tensor(example["attention_mask"], dtype=torch.long)
+        else:
+            mask = torch.ones(length, dtype=torch.long)
+        attention_mask[row, :length] = mask
+        labels[row, :length] = torch.where(
+            mask.bool(), tokens, torch.full_like(tokens, -100)
+        )
     return {
         "input_ids": input_ids,
         "labels": labels,

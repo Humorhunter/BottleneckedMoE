@@ -3,7 +3,6 @@ import os
 import sys
 
 import torch
-import torch.nn.functional as F
 from transformers import AutoModelForCausalLM
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -17,6 +16,7 @@ from bottleneck_moe.distributed import (
     is_distributed,
     is_main_process,
 )
+from bottleneck_moe.losses import masked_kl_div, masked_mse_loss
 from bottleneck_moe.tracking import start_tracking
 
 
@@ -148,30 +148,49 @@ def main():
                 teacher_logits = teacher_outputs.logits.float()
                 student_logits = student_outputs["logits"].float()
                 temperature = args.temperature
-                kl_loss = F.kl_div(
-                    F.log_softmax(student_logits / temperature, dim=-1),
-                    F.softmax(teacher_logits / temperature, dim=-1),
-                    reduction="batchmean",
-                ) * temperature * temperature
+                kl_loss = masked_kl_div(
+                    student_logits,
+                    teacher_logits,
+                    attention_mask,
+                    temperature,
+                )
                 loss = loss + args.alpha * kl_loss
 
+                hidden_mse_term = torch.zeros((), device=device)
                 student_hidden = student_outputs["hidden_states"]
                 teacher_hidden = teacher_outputs.hidden_states
                 for layer_idx in range(1, len(student_hidden)):
                     weight = args.hidden_decay ** layer_idx
-                    hidden_loss = F.mse_loss(
-                        student_hidden[layer_idx].float(),
-                        teacher_hidden[layer_idx].float(),
+                    student_layer = (
+                        student_outputs["last_hidden_state"]
+                        if layer_idx == len(student_hidden) - 1
+                        else student_hidden[layer_idx]
+                    )
+                    hidden_loss = masked_mse_loss(
+                        student_layer,
+                        teacher_hidden[layer_idx],
+                        attention_mask,
+                    )
+                    hidden_mse_term = (
+                        hidden_mse_term + args.beta * weight * hidden_loss.detach()
                     )
                     loss = loss + args.beta * weight * hidden_loss
 
+                router_balance_term = torch.zeros((), device=device)
+                router_z_term = torch.zeros((), device=device)
                 for aux_losses in student_outputs["aux_losses"]:
                     if aux_losses is not None:
                         loss = loss + config.router_aux_loss_coef * aux_losses["balance"]
                         loss = loss + config.router_z_loss_coef * aux_losses["z"]
+                        router_balance_term = (
+                            router_balance_term + aux_losses["balance"].detach()
+                        )
+                        router_z_term = router_z_term + aux_losses["z"].detach()
 
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
+            grad_norm = torch.nn.utils.clip_grad_norm_(
+                model.parameters(), args.max_grad_norm
+            )
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
 
@@ -187,6 +206,15 @@ def main():
                     float(student_outputs["loss"].detach()),
                     "kl",
                     float(kl_loss.detach()),
+                    "hidden",
+                    float(hidden_mse_term.detach()),
+                    "aux",
+                    float(
+                        config.router_aux_loss_coef * router_balance_term
+                        + config.router_z_loss_coef * router_z_term
+                    ),
+                    "gnorm",
+                    float(grad_norm),
                     flush=True,
                 )
                 tracker.log(
@@ -194,6 +222,14 @@ def main():
                         "loss": float(loss.detach()),
                         "lm_loss": float(student_outputs["loss"].detach()),
                         "kl_loss": float(kl_loss.detach()),
+                        "hidden_mse": float(hidden_mse_term.detach()),
+                        "router_balance": float(
+                            config.router_aux_loss_coef * router_balance_term
+                        ),
+                        "router_z": float(
+                            config.router_z_loss_coef * router_z_term
+                        ),
+                        "grad_norm": float(grad_norm),
                         "epoch": epoch,
                     },
                     step=log_step,
