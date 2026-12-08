@@ -1,6 +1,7 @@
 output/
 temp/
 docs/
+models/
 info.md
 
 # Python bytecode / caches

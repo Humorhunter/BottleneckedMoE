@@ -403,11 +403,7 @@ def main():
                 optimizers[layer_idx].zero_grad(set_to_none=True)
 
             step_in_epoch += 1
-            if (
-                step_in_epoch == 1
-                or global_step % args.log_every == 0
-                or (warmup_steps > 0 and global_step < warmup_steps)
-            ):
+            if global_step % args.log_every == 0:
                 layer_average = [
                     float(value) / accum_steps for value in layer_loss_sum
                 ]

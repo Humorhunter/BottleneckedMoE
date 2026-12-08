@@ -253,10 +253,7 @@ def main():
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
 
-            if (
-                global_step % args.log_every == 0
-                or (warmup_steps > 0 and global_step < warmup_steps)
-            ) and is_main_process():
+            if global_step % args.log_every == 0 and is_main_process():
                 print(
                     "epoch",
                     epoch,
