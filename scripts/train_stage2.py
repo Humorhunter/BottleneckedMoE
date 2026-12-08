@@ -353,10 +353,18 @@ def main():
                 )
             tokens_per_sec = tokens_per_step / max(step_time, 1e-9)
 
+            steps_per_epoch = data_stats["optimizer_steps_per_epoch"]
+            epoch_progress = (
+                epoch + (global_step % steps_per_epoch + 1) / steps_per_epoch
+                if steps_per_epoch > 0
+                else float(epoch)
+            )
             if global_step % args.log_every == 0 and is_main_process():
                 print(
                     "epoch",
                     epoch,
+                    "epoch_progress",
+                    f"{epoch_progress:.4f}",
                     "step",
                     global_step,
                     "loss",
@@ -410,14 +418,8 @@ def main():
                             else {}
                         ),
                         **(
-                            {
-                                "epoch_progress": (
-                                    epoch
-                                    + (global_step % data_stats["optimizer_steps_per_epoch"] + 1)
-                                    / data_stats["optimizer_steps_per_epoch"]
-                                )
-                            }
-                            if data_stats["optimizer_steps_per_epoch"] > 0
+                            {"epoch_progress": epoch_progress}
+                            if steps_per_epoch > 0
                             else {}
                         ),
                     },

@@ -403,6 +403,11 @@ def main():
                 optimizers[layer_idx].zero_grad(set_to_none=True)
 
             step_in_epoch += 1
+            epoch_progress = (
+                epoch + step_in_epoch / data_stats["optimizer_steps_per_epoch"]
+                if data_stats["optimizer_steps_per_epoch"] > 0
+                else float(epoch)
+            )
             if global_step % args.log_every == 0:
                 layer_average = [
                     float(value) / accum_steps for value in layer_loss_sum
@@ -414,6 +419,8 @@ def main():
                         global_step,
                         "epoch",
                         epoch,
+                        "epoch_progress",
+                        f"{epoch_progress:.4f}",
                         "loss",
                         round(total_loss, 6),
                         "layers",
@@ -434,11 +441,7 @@ def main():
                     if tokens_per_epoch > 0:
                         payload["tokens/epoch"] = tokens_per_epoch
                     if data_stats["optimizer_steps_per_epoch"] > 0:
-                        payload["epoch_progress"] = (
-                            epoch
-                            + step_in_epoch
-                            / data_stats["optimizer_steps_per_epoch"]
-                        )
+                        payload["epoch_progress"] = epoch_progress
                     for layer_idx, value in enumerate(layer_average):
                         payload[f"loss/layer_{layer_idx}"] = value
                     for layer_idx, base_lr in enumerate(layer_lrs):
