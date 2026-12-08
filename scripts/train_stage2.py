@@ -8,7 +8,12 @@ from transformers import AutoModelForCausalLM
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bottleneck_moe.compression import load_student, save_student
-from bottleneck_moe.data import build_lm_dataloader, load_tokenizer
+from bottleneck_moe.data import (
+    build_lm_dataloader,
+    count_non_padding_tokens,
+    dataloader_stats,
+    load_tokenizer,
+)
 from bottleneck_moe.distributed import (
     barrier,
     destroy_distributed,
@@ -97,6 +102,47 @@ def main():
         shuffle_buffer=args.shuffle_buffer,
         seed=args.seed,
     )
+
+    data_stats = dataloader_stats(
+        dataloader,
+        seq_len=args.seq_len,
+        world_size=world_size,
+        grad_accum=1,
+    )
+    tokens_per_step = data_stats["tokens_per_step"]
+    tokens_per_epoch = data_stats["tokens_per_epoch"]
+    if is_main_process():
+        non_padding_tokens = count_non_padding_tokens(dataloader.dataset)
+        padding_tokens = (
+            data_stats["dataset_tokens"] - non_padding_tokens
+            if non_padding_tokens >= 0 and data_stats["dataset_tokens"] >= 0
+            else -1
+        )
+        print(
+            "[stage2][data] "
+            f"dataset_sequences={data_stats['dataset_sequences']} "
+            f"dataset_tokens={data_stats['dataset_tokens']} "
+            f"non_padding_tokens={non_padding_tokens} "
+            f"padding_tokens={padding_tokens} "
+            f"batches_per_epoch={data_stats['batches_per_epoch']} "
+            f"optimizer_steps_per_epoch={data_stats['optimizer_steps_per_epoch']} "
+            f"tokens_per_step={tokens_per_step} "
+            f"tokens_per_epoch={tokens_per_epoch}",
+            flush=True,
+        )
+        if data_stats["optimizer_steps_per_epoch"] > 0:
+            planned_steps = (
+                data_stats["optimizer_steps_per_epoch"] * max(1, args.epochs)
+            )
+            if args.max_steps is not None and args.max_steps > 0:
+                planned_steps = min(planned_steps, args.max_steps)
+            planned_tokens = planned_steps * tokens_per_step
+            print(
+                "[stage2][data] "
+                f"planned_optimizer_steps={planned_steps} "
+                f"planned_tokens={planned_tokens}",
+                flush=True,
+            )
 
     model = student
     if is_distributed():
@@ -239,6 +285,7 @@ def main():
                     {
                         "loss": float(loss.detach()),
                         "lr": args.lr * warmup_scale,
+                        "tokens/seen": (global_step + 1) * tokens_per_step,
                         "lr/warmup_scale": warmup_scale,
                         "lm_loss": float(student_outputs["loss"].detach()),
                         "kl_loss": float(kl_loss.detach()),
@@ -251,6 +298,22 @@ def main():
                         ),
                         "grad_norm": float(grad_norm),
                         "epoch": epoch,
+                        **(
+                            {"tokens/epoch": tokens_per_epoch}
+                            if tokens_per_epoch > 0
+                            else {}
+                        ),
+                        **(
+                            {
+                                "epoch_progress": (
+                                    epoch
+                                    + (global_step % data_stats["optimizer_steps_per_epoch"] + 1)
+                                    / data_stats["optimizer_steps_per_epoch"]
+                                )
+                            }
+                            if data_stats["optimizer_steps_per_epoch"] > 0
+                            else {}
+                        ),
                     },
                     step=log_step,
                 )

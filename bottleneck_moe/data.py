@@ -272,3 +272,67 @@ def build_lm_dataloader(
         sampler=sampler,
     )
     return loader, sampler
+
+
+def dataloader_stats(
+    loader: DataLoader,
+    seq_len: int,
+    world_size: int = 1,
+    grad_accum: int = 1,
+) -> Dict[str, int]:
+    try:
+        dataset_sequences = len(loader.dataset)
+    except (TypeError, AttributeError, NotImplementedError):
+        dataset_sequences = -1
+    try:
+        batches_per_epoch = len(loader)
+    except (TypeError, AttributeError, NotImplementedError):
+        batches_per_epoch = -1
+
+    batch_size = int(getattr(loader, "batch_size", 0) or 0)
+    grad_accum = max(1, int(grad_accum))
+    sequences_per_step = batch_size * world_size * grad_accum
+    tokens_per_step = sequences_per_step * seq_len
+    optimizer_steps_per_epoch = (
+        batches_per_epoch // grad_accum if batches_per_epoch >= 0 else -1
+    )
+    sequences_per_epoch = (
+        batches_per_epoch * batch_size * world_size
+        if batches_per_epoch >= 0
+        else -1
+    )
+    tokens_per_epoch = (
+        sequences_per_epoch * seq_len if sequences_per_epoch >= 0 else -1
+    )
+    return {
+        "dataset_sequences": dataset_sequences,
+        "dataset_tokens": (
+            dataset_sequences * seq_len if dataset_sequences >= 0 else -1
+        ),
+        "batches_per_epoch": batches_per_epoch,
+        "optimizer_steps_per_epoch": optimizer_steps_per_epoch,
+        "sequences_per_epoch": sequences_per_epoch,
+        "tokens_per_epoch": tokens_per_epoch,
+        "batch_size": batch_size,
+        "sequences_per_step": sequences_per_step,
+        "tokens_per_step": tokens_per_step,
+    }
+
+
+def count_non_padding_tokens(dataset) -> int:
+    if isinstance(dataset, IterableDataset):
+        return -1
+    try:
+        column = dataset.data.column("attention_mask")
+    except (AttributeError, KeyError, ValueError):
+        return -1
+    try:
+        import pyarrow.compute as pc
+    except ImportError:
+        return -1
+
+    total = 0
+    for chunk in column.chunks:
+        values = pc.list_flatten(chunk)
+        total += int(pc.sum(values).as_py() or 0)
+    return total

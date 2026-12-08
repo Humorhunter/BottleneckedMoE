@@ -17,7 +17,12 @@ from bottleneck_moe.compression import (
     save_student,
     teacher_layer_forward,
 )
-from bottleneck_moe.data import build_lm_dataloader, load_tokenizer
+from bottleneck_moe.data import (
+    build_lm_dataloader,
+    count_non_padding_tokens,
+    dataloader_stats,
+    load_tokenizer,
+)
 from bottleneck_moe.distributed import (
     barrier,
     destroy_distributed,
@@ -153,6 +158,49 @@ def main():
         shuffle_buffer=args.shuffle_buffer,
         seed=args.seed,
     )
+
+    data_stats = dataloader_stats(
+        dataloader,
+        seq_len=args.seq_len,
+        world_size=world_size,
+        grad_accum=args.grad_accum_steps,
+    )
+    tokens_per_step = data_stats["tokens_per_step"]
+    tokens_per_epoch = data_stats["tokens_per_epoch"]
+    if is_main_process():
+        non_padding_tokens = count_non_padding_tokens(dataloader.dataset)
+        padding_tokens = (
+            data_stats["dataset_tokens"] - non_padding_tokens
+            if non_padding_tokens >= 0 and data_stats["dataset_tokens"] >= 0
+            else -1
+        )
+        print(
+            "[stage1][data] "
+            f"dataset_sequences={data_stats['dataset_sequences']} "
+            f"dataset_tokens={data_stats['dataset_tokens']} "
+            f"non_padding_tokens={non_padding_tokens} "
+            f"padding_tokens={padding_tokens} "
+            f"batches_per_epoch={data_stats['batches_per_epoch']} "
+            f"optimizer_steps_per_epoch={data_stats['optimizer_steps_per_epoch']} "
+            f"tokens_per_step={tokens_per_step} "
+            f"tokens_per_epoch={tokens_per_epoch}",
+            flush=True,
+        )
+        if data_stats["optimizer_steps_per_epoch"] > 0:
+            steps_per_pass = data_stats["optimizer_steps_per_epoch"]
+            if (
+                args.max_steps_per_layer is not None
+                and args.max_steps_per_layer > 0
+            ):
+                steps_per_pass = min(steps_per_pass, args.max_steps_per_layer)
+            planned_steps = steps_per_pass * max(1, args.epochs_per_layer)
+            planned_tokens = planned_steps * tokens_per_step
+            print(
+                "[stage1][data] "
+                f"planned_optimizer_steps={planned_steps} "
+                f"planned_tokens={planned_tokens}",
+                flush=True,
+            )
 
     if not args.skip_fit_block:
         if is_main_process():
@@ -383,9 +431,18 @@ def main():
                     payload = {
                         "loss": total_loss,
                         "epoch": epoch,
+                        "tokens/seen": (global_step + 1) * tokens_per_step,
                         "lr/warmup_scale": warmup_scale,
                         "lr/mean": sum(layer_lrs) * warmup_scale / len(layer_lrs),
                     }
+                    if tokens_per_epoch > 0:
+                        payload["tokens/epoch"] = tokens_per_epoch
+                    if data_stats["optimizer_steps_per_epoch"] > 0:
+                        payload["epoch_progress"] = (
+                            epoch
+                            + step_in_epoch
+                            / data_stats["optimizer_steps_per_epoch"]
+                        )
                     for layer_idx, value in enumerate(layer_average):
                         payload[f"loss/layer_{layer_idx}"] = value
                     for layer_idx, base_lr in enumerate(layer_lrs):
