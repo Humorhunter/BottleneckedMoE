@@ -1,11 +1,19 @@
 import argparse
+import json
 import os
 import sys
+import time
+from contextlib import nullcontext
 
 import torch
 from transformers import AutoModelForCausalLM
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_DEEPSPEED_CONFIG = os.path.join(
+    REPO_ROOT, "scripts", "deepspeed", "stage2_zero2.json"
+)
+
+sys.path.insert(0, REPO_ROOT)
 
 from bottleneck_moe.compression import load_student, save_student
 from bottleneck_moe.data import (
@@ -25,6 +33,46 @@ from bottleneck_moe.losses import masked_kl_div, masked_mse_loss
 from bottleneck_moe.tracking import start_tracking
 
 
+def import_deepspeed():
+    try:
+        import deepspeed
+    except ImportError as exc:
+        raise RuntimeError(
+            "DeepSpeed is enabled by default for stage2. Install it with "
+            "`pip install deepspeed`, or pass `--no-deepspeed` to use DDP."
+        ) from exc
+    return deepspeed
+
+
+def load_deepspeed_config(path, args, world_size):
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"DeepSpeed config not found: {path}")
+    with open(path, "r", encoding="utf-8") as handle:
+        config = json.load(handle)
+
+    config["train_micro_batch_size_per_gpu"] = args.batch_size
+    config["gradient_accumulation_steps"] = 1
+    config["train_batch_size"] = args.batch_size * max(1, world_size)
+    config.setdefault("bf16", {})["enabled"] = bool(args.bf16)
+    config.setdefault("fp16", {})["enabled"] = False
+
+    optimizer = config.setdefault("optimizer", {})
+    optimizer["type"] = "AdamW"
+    optimizer_params = optimizer.setdefault("params", {})
+    optimizer_params["lr"] = args.lr
+    optimizer_params["weight_decay"] = args.weight_decay
+    config["gradient_clipping"] = args.max_grad_norm
+    config["zero_allow_untested_optimizer"] = True
+
+    zero_config = config.setdefault("zero_optimization", {})
+    if zero_config.get("stage", 2) == 3:
+        raise ValueError(
+            "Stage2 currently supports DeepSpeed ZeRO-2 only; ZeRO-3 needs "
+            "gathered MoE parameters and checkpoint conversion."
+        )
+    return config
+
+
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--student-dir", type=str, required=True)
@@ -33,8 +81,8 @@ def parse_args():
     parser.add_argument("--split", type=str, default="train")
     parser.add_argument("--text-key", type=str, default="text")
     parser.add_argument("--output-dir", type=str, required=True)
-    parser.add_argument("--seq-len", type=int, default=2048)
-    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--seq-len", type=int, default=1024)
+    parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--num-proc", type=int, default=8)
     parser.add_argument("--max-samples", type=int, default=None)
@@ -56,6 +104,8 @@ def parse_args():
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--log-every", type=int, default=10)
     parser.add_argument("--warmup-steps", type=int, default=0)
+    parser.add_argument("--deepspeed-config", type=str, default=DEFAULT_DEEPSPEED_CONFIG)
+    parser.add_argument("--no-deepspeed", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
 
@@ -144,31 +194,59 @@ def main():
                 flush=True,
             )
 
+    use_deepspeed = not args.no_deepspeed
     model = student
-    if is_distributed():
-        ddp_kwargs = {"find_unused_parameters": not use_moe}
-        if device.type == "cuda":
-            ddp_kwargs["device_ids"] = [local_rank]
-            ddp_kwargs["output_device"] = local_rank
-        model = torch.nn.parallel.DistributedDataParallel(student, **ddp_kwargs)
+    if use_deepspeed:
+        deepspeed = import_deepspeed()
+        ds_config = load_deepspeed_config(
+            args.deepspeed_config,
+            args,
+            world_size,
+        )
+        model_parameters = [
+            parameter for parameter in student.parameters() if parameter.requires_grad
+        ]
+        model, optimizer, _, _ = deepspeed.initialize(
+            model=student,
+            model_parameters=model_parameters,
+            config=ds_config,
+        )
+        if is_main_process():
+            print(
+                "[stage2][deepspeed] "
+                f"config={args.deepspeed_config} "
+                f"stage={ds_config['zero_optimization'].get('stage', 2)} "
+                f"micro_batch={args.batch_size} "
+                f"world_size={world_size}",
+                flush=True,
+            )
+    else:
+        if is_distributed():
+            ddp_kwargs = {"find_unused_parameters": not use_moe}
+            if device.type == "cuda":
+                ddp_kwargs["device_ids"] = [local_rank]
+                ddp_kwargs["output_device"] = local_rank
+            model = torch.nn.parallel.DistributedDataParallel(student, **ddp_kwargs)
 
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr=args.lr,
-        weight_decay=args.weight_decay,
-    )
-    student.train()
+        optimizer = torch.optim.AdamW(
+            model.parameters(),
+            lr=args.lr,
+            weight_decay=args.weight_decay,
+        )
+    model.train()
     warmup_steps = max(0, args.warmup_steps)
     if args.max_steps is not None and args.max_steps > 0:
         warmup_steps = min(warmup_steps, args.max_steps)
     global_step = 0
     log_step = 0
+    peak_memory_gb = 0.0
     for epoch in range(args.epochs):
         if sampler is not None:
             sampler.set_epoch(epoch)
         for batch in dataloader:
             if args.max_steps is not None and global_step >= args.max_steps:
                 break
+            step_start = time.perf_counter()
             input_ids = batch["input_ids"].to(device)
             labels = batch["labels"].to(device)
             attention_mask = batch["attention_mask"].to(device)
@@ -181,11 +259,16 @@ def main():
                     use_cache=False,
                 )
 
-            with torch.autocast(
-                device_type=device.type,
-                dtype=torch.bfloat16,
-                enabled=args.bf16 and device.type == "cuda",
-            ):
+            autocast_context = (
+                nullcontext()
+                if use_deepspeed
+                else torch.autocast(
+                    device_type=device.type,
+                    dtype=torch.bfloat16,
+                    enabled=args.bf16 and device.type == "cuda",
+                )
+            )
+            with autocast_context:
                 student_outputs = model(
                     input_ids=input_ids,
                     attention_mask=attention_mask,
@@ -246,12 +329,29 @@ def main():
             for group in optimizer.param_groups:
                 group["lr"] = args.lr * warmup_scale
 
-            loss.backward()
-            grad_norm = torch.nn.utils.clip_grad_norm_(
-                model.parameters(), args.max_grad_norm
-            )
-            optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
+            if use_deepspeed:
+                model.backward(loss)
+                grad_norm = model.get_global_grad_norm()
+                if grad_norm is None:
+                    grad_norm = torch.zeros((), device=device)
+                model.step()
+            else:
+                loss.backward()
+                grad_norm = torch.nn.utils.clip_grad_norm_(
+                    model.parameters(), args.max_grad_norm
+                )
+                optimizer.step()
+                optimizer.zero_grad(set_to_none=True)
+
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            step_time = time.perf_counter() - step_start
+            if device.type == "cuda":
+                peak_memory_gb = max(
+                    peak_memory_gb,
+                    torch.cuda.max_memory_allocated(device) / (1024 ** 3),
+                )
+            tokens_per_sec = tokens_per_step / max(step_time, 1e-9)
 
             if global_step % args.log_every == 0 and is_main_process():
                 print(
@@ -276,6 +376,12 @@ def main():
                     float(grad_norm),
                     "warmup",
                     round(warmup_scale, 4),
+                    "step_s",
+                    round(step_time, 4),
+                    "tok/s",
+                    round(tokens_per_sec, 1),
+                    "peak_mem_gb",
+                    round(peak_memory_gb, 2),
                     flush=True,
                 )
                 tracker.log(
@@ -294,6 +400,9 @@ def main():
                             config.router_z_loss_coef * router_z_term
                         ),
                         "grad_norm": float(grad_norm),
+                        "step_time_s": step_time,
+                        "tokens_per_sec": tokens_per_sec,
+                        "peak_memory_gb": peak_memory_gb,
                         "epoch": epoch,
                         **(
                             {"tokens/epoch": tokens_per_epoch}
@@ -321,7 +430,7 @@ def main():
 
     barrier()
     if is_main_process():
-        raw_model = model.module if is_distributed() else model
+        raw_model = model.module if hasattr(model, "module") else model
         save_student(raw_model, config, group_indices, args.output_dir)
     tracker.finish()
     barrier()

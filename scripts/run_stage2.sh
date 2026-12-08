@@ -34,9 +34,9 @@ if [ "${STAGE2_AUTO_BATCH_SIZE}" = "1" ]; then
         PROBE_ARGS+=(--trust-remote-code)
     fi
     "${PYTHON_BIN}" "${REPO_ROOT}/scripts/probe_batch_size.py" "${PROBE_ARGS[@]}"
-    BATCH_SIZE="$("${PYTHON_BIN}" -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["recommended_batch_size"]))' "${BATCH_JSON}")"
-    export BATCH_SIZE
-    echo "[stage2] auto batch size=${BATCH_SIZE} (${BATCH_JSON})"
+    STAGE2_BATCH_SIZE="$("${PYTHON_BIN}" -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["recommended_batch_size"]))' "${BATCH_JSON}")"
+    export STAGE2_BATCH_SIZE
+    echo "[stage2] auto batch size=${STAGE2_BATCH_SIZE} (${BATCH_JSON})"
 fi
 
 ARGS=(
@@ -47,7 +47,7 @@ ARGS=(
     --text-key "${TEXT_KEY}"
     --output-dir "${STAGE2_DIR}"
     --seq-len "${SEQ_LEN}"
-    --batch-size "${BATCH_SIZE}"
+    --batch-size "${STAGE2_BATCH_SIZE}"
     --num-workers "${NUM_WORKERS}"
     --num-proc "${NUM_PROC}"
     --epochs "${STAGE2_EPOCHS}"
@@ -79,6 +79,17 @@ if [ "${BF16}" = "1" ]; then
 fi
 if [ "${USE_MOE}" != "1" ]; then
     ARGS+=(--no-moe)
+fi
+if [ "${STAGE2_USE_DEEPSPEED}" = "1" ]; then
+    if [ ! -f "${STAGE2_DEEPSPEED_CONFIG}" ]; then
+        echo "[stage2] ERROR: DeepSpeed config not found: ${STAGE2_DEEPSPEED_CONFIG}" >&2
+        exit 1
+    fi
+    ARGS+=(--deepspeed-config "${STAGE2_DEEPSPEED_CONFIG}")
+    echo "[stage2] deepspeed=zero2 config=${STAGE2_DEEPSPEED_CONFIG} batch=${STAGE2_BATCH_SIZE}"
+else
+    ARGS+=(--no-deepspeed)
+    echo "[stage2] deepspeed=off batch=${STAGE2_BATCH_SIZE}"
 fi
 
 torchrun \
