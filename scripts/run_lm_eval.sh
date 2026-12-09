@@ -18,7 +18,17 @@ echo "[lm-eval] tasks=${LM_EVAL_TASKS} fewshot=${LM_EVAL_NUM_FEWSHOT} limit=${LM
 echo "[lm-eval] HF_HOME=${HF_HOME}"
 echo "[lm-eval] HF_HUB_CACHE=${HF_HUB_CACHE}"
 echo "[lm-eval] HF_DATASETS_CACHE=${HF_DATASETS_CACHE}"
+if ! [[ "${LM_EVAL_NUM_PROC}" =~ ^[0-9]+$ ]] || [ "${LM_EVAL_NUM_PROC}" -lt 1 ]; then
+    echo "[lm-eval] ERROR: LM_EVAL_NUM_PROC must be a positive integer, got '${LM_EVAL_NUM_PROC}'." >&2
+    exit 1
+fi
+if ! [[ "${LM_EVAL_STUDENT_BATCH_SIZE}" =~ ^[0-9]+$ ]] || [ "${LM_EVAL_STUDENT_BATCH_SIZE}" -lt 1 ]; then
+    echo "[lm-eval] ERROR: LM_EVAL_STUDENT_BATCH_SIZE must be a positive integer, got '${LM_EVAL_STUDENT_BATCH_SIZE}'." >&2
+    exit 1
+fi
+
 echo "[lm-eval] offline=${LM_EVAL_HF_OFFLINE} device=${LM_EVAL_DEVICE}"
+echo "[lm-eval] num_proc=${LM_EVAL_NUM_PROC} batch_per_rank=${LM_EVAL_STUDENT_BATCH_SIZE} effective_ll_batch=$((LM_EVAL_NUM_PROC * LM_EVAL_STUDENT_BATCH_SIZE))"
 
 if ! "${LM_EVAL_PYTHON}" -c "import lm_eval" >/dev/null 2>&1; then
     echo "[lm-eval] ERROR: lm-eval is not installed in this python env." >&2
@@ -30,6 +40,16 @@ fi
 LIMIT_ARGS=()
 if [ -n "${LM_EVAL_LIMIT}" ]; then
     LIMIT_ARGS+=(--limit "${LM_EVAL_LIMIT}")
+fi
+
+if [ "${LM_EVAL_NUM_PROC}" -gt 1 ]; then
+    LAUNCH_CMD=(
+        "${LM_EVAL_PYTHON}" -m torch.distributed.run
+        --standalone
+        --nproc_per_node "${LM_EVAL_NUM_PROC}"
+    )
+else
+    LAUNCH_CMD=("${LM_EVAL_PYTHON}")
 fi
 
 for stage in ${EVAL_STAGES}; do
@@ -59,5 +79,5 @@ for stage in ${EVAL_STAGES}; do
         STUDENT_ARGS+=(--trust-remote-code)
     fi
 
-    "${LM_EVAL_PYTHON}" "${REPO_ROOT}/scripts/lm_eval_student.py" "${STUDENT_ARGS[@]}" ${LIMIT_ARGS[@]+"${LIMIT_ARGS[@]}"}
+    "${LAUNCH_CMD[@]}" "${REPO_ROOT}/scripts/lm_eval_student.py" "${STUDENT_ARGS[@]}" ${LIMIT_ARGS[@]+"${LIMIT_ARGS[@]}"}
 done

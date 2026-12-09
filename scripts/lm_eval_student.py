@@ -8,11 +8,14 @@ the original Qwen path is used solely as the tokenizer source.
 
 import argparse
 import json
+import math
 import os
 import sys
 from typing import Dict, List, Optional, Tuple
 
 import torch
+import torch.distributed as dist
+from tqdm import tqdm
 from transformers import AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -56,11 +59,15 @@ class StudentLM(LM):
         batch_size: int,
         max_length: int,
         use_moe: bool,
+        rank: int = 0,
+        world_size: int = 1,
     ):
         try:
             super().__init__()
         except TypeError:
             pass
+        self._rank = int(rank)
+        self._world_size = max(1, int(world_size))
         self._model = model
         self._tokenizer = tokenizer
         self.tokenizer = tokenizer
@@ -73,6 +80,38 @@ class StudentLM(LM):
         if pad_id is None:
             pad_id = tokenizer.eos_token_id
         self._pad_token_id = int(pad_id if pad_id is not None else 0)
+
+    def _progress(self, iterable, total: int, desc: str, disable: bool = False):
+        return tqdm(
+            iterable,
+            total=total,
+            desc=f"[rank {self._rank}/{self._world_size}] {desc}",
+            position=self._rank,
+            leave=False,
+            dynamic_ncols=True,
+            mininterval=2.0,
+            disable=disable,
+        )
+
+    # ---- distributed primitives -------------------------------------
+    def all_gather(self, tensor):
+        if self._world_size <= 1:
+            return tensor
+        tensor = tensor.contiguous()
+        gathered = [torch.empty_like(tensor) for _ in range(self._world_size)]
+        dist.all_gather(gathered, tensor)
+        return torch.cat(gathered)
+
+    def gather_object(self, obj, dst=0):
+        if self._world_size <= 1:
+            return [obj]
+        gathered = [None] * self._world_size
+        dist.all_gather_object(gathered, obj)
+        return gathered if self._rank == dst else None
+
+    def barrier(self) -> None:
+        if self._world_size > 1 and dist.is_initialized():
+            dist.barrier()
 
     # ---- required LM properties -------------------------------------
     @property
@@ -184,7 +223,10 @@ class StudentLM(LM):
     # ---- lm-eval API ------------------------------------------------
     def loglikelihood(self, requests, disable_tqdm: bool = False):
         results = []
-        for start in range(0, len(requests), self._batch_size):
+        starts = range(0, len(requests), self._batch_size)
+        total = math.ceil(len(requests) / self._batch_size)
+        iterator = self._progress(starts, total, "loglikelihood", disable_tqdm)
+        for start in iterator:
             batch = requests[start : start + self._batch_size]
             prepared = [
                 self._prepare_pair(*request.args) for request in batch
@@ -194,7 +236,8 @@ class StudentLM(LM):
 
     def loglikelihood_rolling(self, requests, disable_tqdm: bool = False):
         results = []
-        for request in requests:
+        iterator = self._progress(requests, len(requests), "loglikelihood_rolling", disable_tqdm)
+        for request in iterator:
             text = request.args[0]
             tokens = self.tok_encode(text)
             if len(tokens) == 0:
@@ -243,7 +286,8 @@ class StudentLM(LM):
         if isinstance(kwargs.get("gen_kwargs"), dict):
             global_gen_kwargs = kwargs["gen_kwargs"]
         results = []
-        for request in requests:
+        iterator = self._progress(requests, len(requests), "generate_until", kwargs.get("disable_tqdm", False))
+        for request in iterator:
             context = request.args[0]
             request_gen_kwargs = (
                 request.args[1] if len(request.args) > 1 and isinstance(request.args[1], dict) else {}
@@ -302,6 +346,25 @@ class StudentLM(LM):
         return results
 
 
+def _init_distributed(device_arg: str):
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    rank = int(os.environ.get("RANK", "0"))
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    use_cuda = torch.cuda.is_available() and (
+        device_arg.startswith("cuda") or device_arg == "auto"
+    )
+    if world_size > 1:
+        if use_cuda:
+            torch.cuda.set_device(local_rank)
+        if not dist.is_initialized():
+            dist.init_process_group(backend="nccl" if use_cuda else "gloo")
+    if world_size > 1 and use_cuda:
+        device = torch.device("cuda", local_rank)
+    else:
+        device = torch.device(device_arg)
+    return device, rank, world_size
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Evaluate a Bottleneck-MoE student with lm-evaluation-harness."
@@ -328,9 +391,15 @@ def parse_args():
 
 def main():
     args = parse_args()
-    device = torch.device(args.device)
+    device, rank, world_size = _init_distributed(args.device)
     dtype = getattr(torch, args.dtype)
     torch.set_grad_enabled(False)
+    if rank == 0:
+        print(
+            f"[lm-eval] rank={rank} world_size={world_size} device={device} "
+            f"batch_per_rank={args.batch_size} max_length={args.max_length}",
+            flush=True,
+        )
 
     student, _, _, _ = load_student(args.student_dir, device=device, dtype=dtype)
     student.eval()
@@ -348,6 +417,8 @@ def main():
         batch_size=args.batch_size,
         max_length=args.max_length,
         use_moe=not args.no_moe,
+        rank=rank,
+        world_size=world_size,
     )
 
     task_list = [task.strip() for task in args.tasks.split(",") if task.strip()]
@@ -358,18 +429,23 @@ def main():
         limit=_parse_limit(args.limit),
     )
 
-    os.makedirs(args.output_path, exist_ok=True)
-    with open(os.path.join(args.output_path, "results.json"), "w") as handle:
-        json.dump(results, handle, indent=2, default=_to_jsonable)
-    with open(os.path.join(args.output_path, "run_config.json"), "w") as handle:
-        json.dump(vars(args), handle, indent=2)
+    if results is not None:
+        os.makedirs(args.output_path, exist_ok=True)
+        with open(os.path.join(args.output_path, "results.json"), "w") as handle:
+            json.dump(results, handle, indent=2, default=_to_jsonable)
+        with open(os.path.join(args.output_path, "run_config.json"), "w") as handle:
+            json.dump(vars(args), handle, indent=2)
 
-    try:
-        from lm_eval.utils import make_table
+        try:
+            from lm_eval.utils import make_table
 
-        print(make_table(results))
-    except Exception:
-        print(json.dumps(results.get("results", {}), indent=2, default=_to_jsonable))
+            print(make_table(results))
+        except Exception:
+            print(json.dumps(results.get("results", {}), indent=2, default=_to_jsonable))
+
+    if dist.is_available() and dist.is_initialized():
+        dist.barrier()
+        dist.destroy_process_group()
 
 
 if __name__ == "__main__":
