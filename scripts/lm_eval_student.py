@@ -100,6 +100,8 @@ class StudentLM(LM):
         tensor = tensor.contiguous()
         gathered = [torch.empty_like(tensor) for _ in range(self._world_size)]
         dist.all_gather(gathered, tensor)
+        if tensor.dim() == 0:
+            return torch.stack(gathered)
         return torch.cat(gathered)
 
     def gather_object(self, obj, dst=0):
@@ -394,12 +396,11 @@ def main():
     device, rank, world_size = _init_distributed(args.device)
     dtype = getattr(torch, args.dtype)
     torch.set_grad_enabled(False)
-    if rank == 0:
-        print(
-            f"[lm-eval] rank={rank} world_size={world_size} device={device} "
-            f"batch_per_rank={args.batch_size} max_length={args.max_length}",
-            flush=True,
-        )
+    print(
+        f"[lm-eval] rank={rank}/{world_size} device={device} "
+        f"batch_per_rank={args.batch_size} max_length={args.max_length}",
+        flush=True,
+    )
 
     student, _, _, _ = load_student(args.student_dir, device=device, dtype=dtype)
     student.eval()
