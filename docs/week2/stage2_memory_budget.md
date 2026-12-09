@@ -115,6 +115,8 @@ bf16: 1,244,659,712 × 2 / 1024^3 = 2.32 GiB
 fp32: 1,244,659,712 × 4 / 1024^3 = 4.64 GiB
 ```
 
+以下为 chunked KL 之前的 full-vocab 预算；改造后 KL 临时量会显著下降。
+
 Stage2 中同时存在多份：
 
 | 张量 | 位置 | 大小 |
@@ -131,13 +133,15 @@ Stage2 中同时存在多份：
 
 ## 4. KL 本身还要多少临时量
 
-`masked_kl_div` 当前是 full-vocab 计算：
+`masked_kl_div` 原始实现是 full-vocab 计算：
 
 ```python
 student_log_probs = F.log_softmax(student_logits.float() / temperature, dim=-1)
 teacher_probs = F.softmax(teacher_logits.float() / temperature, dim=-1)
 token_kl = F.kl_div(student_log_probs, teacher_probs, reduction="none").sum(dim=-1)
 ```
+
+现已改为按 token 行分块的 `chunked KL`：每次只把 `C` 行 logits cast 到 fp32，并在自定义 autograd backward 中分块重算 `student_probs - teacher_probs`。默认 `C=256`，可用 `STAGE2_KL_CHUNK_TOKENS` 调整。这样不会再产生 full `[B,T,V]` 的 fp32 logits/概率/KL 临时量。
 
 最低限度需要：
 
@@ -245,22 +249,20 @@ B=8, T=2048 仅 logits + KL 最低值 ≈ 46 GiB
 
 ## 9. 优化优先级
 
-### 9.1 第一优先：chunked KL（收益最大）
+### 9.1 已实现：chunked KL（收益最大）
 
-不要一次性构造 full `[B,T,V]` 的 float logits、softmax 和 KL 临时量，而是按 token 行分块：
+不再一次性构造 full `[B,T,V]` 的 float logits、softmax 和 KL 临时量，而是按 token 行分块：
 
 ```text
 每次只处理 C 行 token
 C=256 时，单份 float [C,V] ≈ 0.145 GiB
 ```
 
-可以把 KL 峰值从 9–23 GiB 降到 1 GiB 以下，同时避免 full float logits。
+这会把 KL 分块临时量从 9–23 GiB 降到 1 GiB 以下，同时避免 full float logits；student logits 本身及其 bf16 梯度仍然存在。实现位于 `bottleneck_moe/losses.py`，通过自定义 autograd 在 backward 中分块重算梯度，避免 autograd 保留所有分块的中间 softmax。
 
-代价：
-
-- 需要改 `masked_kl_div` 或 Stage2 loss；
-- 每块内部仍用 fp32，保证数值稳定；
-- 实现难度中等。
+- 默认 `STAGE2_KL_CHUNK_TOKENS=256`；
+- Stage2 与 batch probe 共用同一实现；
+- 目标函数不变，仍是完整 vocab 的 KL。
 
 ### 9.2 第二优先：chunked logits / 避免 full-vocab logits
 

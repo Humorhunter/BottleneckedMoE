@@ -92,6 +92,7 @@ def parse_args():
     parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument("--kl-chunk-tokens", type=int, default=256)
     parser.add_argument("--alpha", type=float, default=0.5)
     parser.add_argument("--beta", type=float, default=0.1)
     parser.add_argument("--hidden-decay", type=float, default=1.0)
@@ -278,14 +279,15 @@ def main():
                 )
                 loss = student_outputs["loss"]
 
-                teacher_logits = teacher_outputs.logits.float()
-                student_logits = student_outputs["logits"].float()
+                teacher_logits = teacher_outputs.logits
+                student_logits = student_outputs["logits"]
                 temperature = args.temperature
                 kl_loss = masked_kl_div(
                     student_logits,
                     teacher_logits,
                     attention_mask,
                     temperature,
+                    chunk_tokens=args.kl_chunk_tokens,
                 )
                 loss = loss + args.alpha * kl_loss
 

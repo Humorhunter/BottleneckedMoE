@@ -60,7 +60,7 @@ output/<id>/lm_eval_summary.json
 
 ## 自动 Batch Size 与 Stage2 DeepSpeed
 
-Stage1 仍使用 `torchrun` + per-layer DDP；Stage2 默认使用 DeepSpeed ZeRO-2。Stage1/Stage2 的 batch probe 可分别开关：
+Stage1 仍使用 `torchrun` + per-layer DDP；Stage2 可选 DeepSpeed ZeRO-2。Stage1/Stage2 的 batch probe 可分别开关：
 
 ```text
 stage1: probe 默认关闭，STAGE1_BATCH_SIZE=512
@@ -104,10 +104,10 @@ bash scripts/run_all.sh
 - `BATCH_PROBE_MIN_DELTA`：二分搜索最小间隔，默认 16；good/bad 差距小于等于 16 就停止，不再细分。
 - `BATCH_PROBE_SAFETY`：显存预算比例，默认 0.8。probe 先找最大安全 batch，取它的 `peak_gib`，预算 = `max_safe_peak_gib * safety`，再选不超过该预算的最大 batch 作为推荐值。
 - probe 只跑单卡，不包含 DDP/DeepSpeed 分片开销。
-- Stage2 probe 使用完整 student + teacher、完整 AdamW 和 fp32 logits，接近 DDP 显存；DeepSpeed ZeRO-2 会省 optimizer/grad 显存，因此 probe 推荐值偏保守（实际 DS 往往能跑更大 batch）。
+- Stage2 probe 使用完整 student + teacher、完整 AdamW 和分块 fp32 KL，接近 DDP 显存；DeepSpeed ZeRO-2 会省 optimizer/grad 显存，因此 probe 推荐值偏保守（实际 DS 往往能跑更大 batch）。
 - probe 开启时会在对应阶段覆盖 `STAGE1_BATCH_SIZE` / `STAGE2_BATCH_SIZE`。
 
-Stage2 DeepSpeed 默认开启，配置文件为 `scripts/deepspeed/stage2_zero2.json`：
+Stage2 DeepSpeed 通过 `STAGE2_USE_DEEPSPEED=1` 开启，配置文件为 `scripts/deepspeed/stage2_zero2.json`：
 
 ```bash
 STAGE2_USE_DEEPSPEED=1 STAGE2_DEEPSPEED_CONFIG=scripts/deepspeed/stage2_zero2.json STAGE2_BATCH_SIZE=32 bash scripts/run_stage2.sh
@@ -119,6 +119,8 @@ STAGE2_USE_DEEPSPEED=1 STAGE2_DEEPSPEED_CONFIG=scripts/deepspeed/stage2_zero2.js
 STAGE2_USE_DEEPSPEED=0 bash scripts/run_stage2.sh
 ```
 
+Stage2 的 KL 默认按 token 分块计算，避免 full `[B,T,V]` fp32 临时量；可用 `STAGE2_KL_CHUNK_TOKENS=256` 调整每块 token 数。
+
 DeepSpeed 依赖已写入 `requirements.txt`；缺少时 stage2 会报安装错误。Stage1 不接 DeepSpeed。stage2 每 `LOG_EVERY` 步会记录 `step_s`、`tok/s`、`peak_mem_gb`，可直接比较 DDP 与 DeepSpeed。
 
 ## 默认 LR 与 warmup
@@ -127,7 +129,7 @@ DeepSpeed 依赖已写入 `requirements.txt`；缺少时 stage2 会报安装错�
 
 ```text
 STAGE1_LR=3e-4    STAGE1_WARMUP_STEPS=50
-STAGE2_LR=1e-4    STAGE2_WARMUP_STEPS=50
+STAGE2_LR=1e-4    STAGE2_WARMUP_STEPS=200
 ```
 
 warmup 是线性 warmup，按 optimizer step 计数；`warmup_steps=0` 表示关闭。

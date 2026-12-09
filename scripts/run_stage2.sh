@@ -22,6 +22,7 @@ if [ "${STAGE2_AUTO_BATCH_SIZE}" = "1" ]; then
         --min-batch "${BATCH_PROBE_MIN}"
         --min-delta "${BATCH_PROBE_MIN_DELTA}"
         --safety "${BATCH_PROBE_SAFETY}"
+        --kl-chunk-tokens "${STAGE2_KL_CHUNK_TOKENS}"
         --output "${BATCH_JSON}"
     )
     if [ "${BF16}" = "1" ]; then
@@ -56,6 +57,7 @@ ARGS=(
     --weight-decay "${STAGE2_WEIGHT_DECAY}"
     --max-grad-norm "${STAGE2_MAX_GRAD_NORM}"
     --temperature "${STAGE2_TEMPERATURE}"
+    --kl-chunk-tokens "${STAGE2_KL_CHUNK_TOKENS}"
     --alpha "${STAGE2_ALPHA}"
     --beta "${STAGE2_BETA}"
     --hidden-decay "${STAGE2_HIDDEN_DECAY}"

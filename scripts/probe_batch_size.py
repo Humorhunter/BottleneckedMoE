@@ -41,6 +41,7 @@ def parse_args():
     )
     parser.add_argument("--safety", type=float, default=0.8)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
+    parser.add_argument("--kl-chunk-tokens", type=int, default=256)
     parser.add_argument("--output", default="")
     return parser.parse_args()
 
@@ -165,13 +166,14 @@ def stage2_step(
             output_hidden_states=True,
         )
         loss = student_outputs["loss"]
-        teacher_logits = teacher_outputs.logits.float()
-        student_logits = student_outputs["logits"].float()
+        teacher_logits = teacher_outputs.logits
+        student_logits = student_outputs["logits"]
         loss = loss + 0.5 * masked_kl_div(
             student_logits,
             teacher_logits,
             attention_mask,
             1.0,
+            chunk_tokens=args.kl_chunk_tokens,
         )
         student_hidden = student_outputs["hidden_states"]
         teacher_hidden = teacher_outputs.hidden_states
