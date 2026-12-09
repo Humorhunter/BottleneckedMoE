@@ -419,16 +419,8 @@ def main():
                         global_step,
                         "epoch",
                         epoch,
-                        "epoch_progress",
-                        f"{epoch_progress:.4f}",
                         "loss",
                         round(total_loss, 6),
-                        "layers",
-                        [round(value, 4) for value in layer_average],
-                        "warmup",
-                        round(warmup_scale, 4),
-                        "lr0",
-                        f"{layer_lrs[0] * warmup_scale:.3e}",
                         flush=True,
                     )
                     payload = {

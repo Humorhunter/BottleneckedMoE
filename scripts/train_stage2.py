@@ -361,35 +361,12 @@ def main():
             )
             if global_step % args.log_every == 0 and is_main_process():
                 print(
-                    "epoch",
-                    epoch,
-                    "epoch_progress",
-                    f"{epoch_progress:.4f}",
                     "step",
                     global_step,
+                    "epoch",
+                    epoch,
                     "loss",
-                    float(loss.detach()),
-                    "lm",
-                    float(student_outputs["loss"].detach()),
-                    "kl",
-                    float(kl_loss.detach()),
-                    "hidden",
-                    float(hidden_mse_term.detach()),
-                    "aux",
-                    float(
-                        config.router_aux_loss_coef * router_balance_term
-                        + config.router_z_loss_coef * router_z_term
-                    ),
-                    "gnorm",
-                    float(grad_norm),
-                    "warmup",
-                    round(warmup_scale, 4),
-                    "step_s",
-                    round(step_time, 4),
-                    "tok/s",
-                    round(tokens_per_sec, 1),
-                    "peak_mem_gb",
-                    round(peak_memory_gb, 2),
+                    round(float(loss.detach()), 6),
                     flush=True,
                 )
                 tracker.log(

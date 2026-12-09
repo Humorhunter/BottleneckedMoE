@@ -41,6 +41,11 @@ class Tracker:
                 or os.environ.get("SWANLAB_EXPERIMENT_NAME")
                 or job_type
             )
+            run_id = os.environ.get("RUN_ID", "").strip()
+            if resolved_name and run_id:
+                prefix = f"{run_id}-"
+                if not resolved_name.startswith(prefix):
+                    resolved_name = f"{prefix}{resolved_name}"
             init_kwargs: Dict[str, Any] = {
                 "project": project or os.environ.get("SWANLAB_PROJECT_NAME", "BottleneckMoE"),
                 "workspace": os.environ.get("SWANLAB_WORKSPACE") or None,
