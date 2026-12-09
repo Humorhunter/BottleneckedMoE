@@ -16,6 +16,7 @@ output/
       stage1/
       stage2/
       teacher/
+    lm_eval_summary.json
 ```
 
 - `run_prepare.sh`：写 `prepare/`
@@ -42,6 +43,20 @@ EVAL_STAGES="prepare stage1 stage2" bash scripts/run_lm_eval.sh
 ```
 
 eval 只跑 student；`TOKENIZER` 默认指向原始 Qwen3-0.6B-Base，仅作 tokenizer。
+
+`run_lm_eval.sh` 结束后会把各 stage 的核心分数汇总到：
+
+```text
+output/<id>/lm_eval_summary.json
+```
+
+该文件包含：
+
+- `stages.<stage>.tasks.<task>.metrics`：每个 task 的 `acc`、`acc_norm`、`*_stderr` 等；
+- `stages.<stage>.average`：该 stage 跨 task 的平均分；
+- `rows`：`stage/task/metric/value` 长表，适合直接转成 DataFrame 绘图。
+
+可用 `LM_EVAL_SUMMARY=/path/to/summary.json` 覆盖输出位置。
 
 ## 自动 Batch Size 与 Stage2 DeepSpeed
 

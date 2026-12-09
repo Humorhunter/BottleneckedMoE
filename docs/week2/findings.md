@@ -51,7 +51,7 @@ RUN_ID=1 bash scripts/run_stage2.sh
 
 ---
 
-export CACHE="$PWD/models/.lm_eval_cache"                                                                                                                              
+export CACHE="/data/.lm_eval_cache"                                                                                                                              
 export HF_ENDPOINT="https://hf-mirror.com"                                                                                                                             
 export HF_HUB_DISABLE_XET=1                                                                                                                                            
 export HF_HOME="$CACHE/hf_home"                                                                                                                                        

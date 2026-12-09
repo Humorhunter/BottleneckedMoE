@@ -81,3 +81,13 @@ for stage in ${EVAL_STAGES}; do
 
     "${LAUNCH_CMD[@]}" "${REPO_ROOT}/scripts/lm_eval_student.py" "${STUDENT_ARGS[@]}" ${LIMIT_ARGS[@]+"${LIMIT_ARGS[@]}"}
 done
+
+STAGE_ARGS=()
+for stage in ${EVAL_STAGES}; do
+    STAGE_ARGS+=("${stage}")
+done
+"${LM_EVAL_PYTHON}" "${REPO_ROOT}/scripts/summarize_lm_eval.py" \
+    --lm-eval-dir "${LM_EVAL_DIR}" \
+    --output "${LM_EVAL_SUMMARY}" \
+    --run-id "${RUN_ID}" \
+    --stages "${STAGE_ARGS[@]}"
