@@ -6,6 +6,7 @@ output/
     prepare/student.pt
     stage1/student.pt
     stage2/student.pt
+    teacher_stage2/teacher.pt
     quick_eval/
       prepare/results.json
       stage1/results.json
@@ -168,6 +169,31 @@ output/<id>/lm_eval/teacher/
 EVAL_TEACHER_QUICK=0 bash scripts/eval_teacher.sh
 EVAL_TEACHER_LM=0 bash scripts/eval_teacher.sh
 ```
+
+## Teacher Stage2 CE 训练
+
+用同一份数据单独微调 teacher，只计算 CE loss，不加载 student，也不加 KL/hidden/router loss：
+
+```bash
+bash scripts/run_teacher.sh
+```
+
+默认复用 stage2 的 `SEQ_LEN`、batch（`STAGE2_AUTO_BATCH_SIZE=1` 且 `batch_probe/stage2.json` 存在时读推荐值，否则用 `STAGE2_BATCH_SIZE`）、`STAGE2_EPOCHS`、`STAGE2_MAX_STEPS`、`STAGE2_LR`、warmup 和 seed，输出到：
+
+```text
+output/<id>/teacher_stage2/teacher.pt
+```
+
+可用参数：
+
+```bash
+TEACHER_BATCH_SIZE=8 bash scripts/run_teacher.sh
+TEACHER_USE_DEEPSPEED=0 bash scripts/run_teacher.sh
+TEACHER_DEEPSPEED_CONFIG=scripts/deepspeed/stage2_zero2.json bash scripts/run_teacher.sh
+TEACHER_STAGE2_DIR=/path/to/teacher_stage2 bash scripts/run_teacher.sh
+```
+
+默认使用 DeepSpeed ZeRO-2；训练结束后只保存 `teacher.pt` state dict，不自动跑 eval。评估时需自行把该 state dict 加载回 Qwen3 结构。
 
 ## Quick eval 数据
 
