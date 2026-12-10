@@ -11,7 +11,6 @@ class _ChunkedKLDiv(torch.autograd.Function):
         attention_mask,
         temperature,
         chunk_tokens,
-        denominator,
     ):
         if student_logits.shape != teacher_logits.shape:
             raise ValueError(
@@ -39,7 +38,6 @@ class _ChunkedKLDiv(torch.autograd.Function):
         ctx.save_for_backward(student_logits, teacher_logits, mask)
         ctx.temperature = float(temperature)
         ctx.chunk_tokens = chunk_tokens
-        ctx.denominator = float(denominator)
 
         student_2d = student_logits.reshape(num_tokens, vocab_size)
         teacher_2d = teacher_logits.reshape(num_tokens, vocab_size)
@@ -60,13 +58,13 @@ class _ChunkedKLDiv(torch.autograd.Function):
                     reduction="none",
                 ).sum(dim=-1)
                 total_kl = total_kl + (token_kl * mask[start:end]).sum()
-        return total_kl * (temperature * temperature) / denominator
+        valid_tokens = mask.sum().clamp_min(1)
+        return total_kl * (temperature * temperature) / valid_tokens
 
     @staticmethod
     def backward(ctx, grad_output):
         student_logits, teacher_logits, mask = ctx.saved_tensors
         temperature = ctx.temperature
-        denominator = ctx.denominator
         vocab_size = student_logits.shape[-1]
         num_tokens = student_logits.numel() // vocab_size
 
@@ -78,7 +76,7 @@ class _ChunkedKLDiv(torch.autograd.Function):
         grad_2d = grad.view(num_tokens, vocab_size)
         student_2d = student_logits.reshape(num_tokens, vocab_size)
         teacher_2d = teacher_logits.reshape(num_tokens, vocab_size)
-        scale = grad_output * temperature / denominator
+        scale = grad_output * temperature / mask.sum().clamp_min(1)
         with torch.no_grad():
             for start in range(0, num_tokens, ctx.chunk_tokens):
                 end = min(start + ctx.chunk_tokens, num_tokens)
@@ -93,7 +91,7 @@ class _ChunkedKLDiv(torch.autograd.Function):
                     mask[start:end].unsqueeze(-1) * scale
                 )
                 grad_2d[start:end].copy_(chunk_grad.to(grad.dtype))
-        return grad, None, None, None, None, None
+        return grad, None, None, None, None
 
 
 def masked_mse_loss(prediction, target, attention_mask=None):
@@ -127,12 +125,10 @@ def masked_kl_div(
             device=student_logits.device,
             dtype=torch.float32,
         )
-    denominator = max(student_logits.shape[0], 1)
     return _ChunkedKLDiv.apply(
         student_logits,
         teacher_logits,
         mask,
         float(temperature),
         chunk_tokens,
-        float(denominator),
     )

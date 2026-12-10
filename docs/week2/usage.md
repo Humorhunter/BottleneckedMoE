@@ -119,7 +119,7 @@ STAGE2_USE_DEEPSPEED=1 STAGE2_DEEPSPEED_CONFIG=scripts/deepspeed/stage2_zero2.js
 STAGE2_USE_DEEPSPEED=0 bash scripts/run_stage2.sh
 ```
 
-Stage2 的 KL 默认按 token 分块计算，避免 full `[B,T,V]` fp32 临时量；可用 `STAGE2_KL_CHUNK_TOKENS=256` 调整每块 token 数。
+Stage2 的 KL 默认按 token 分块计算，避免 full `[B,T,V]` fp32 临时量，并按有效 token 数归一化；可用 `STAGE2_KL_CHUNK_TOKENS=256` 调整每块 token 数。
 
 DeepSpeed 依赖已写入 `requirements.txt`；缺少时 stage2 会报安装错误。Stage1 不接 DeepSpeed。stage2 每 `LOG_EVERY` 步会记录 `step_s`、`tok/s`、`peak_mem_gb`，可直接比较 DDP 与 DeepSpeed。
 

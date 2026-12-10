@@ -141,7 +141,7 @@ teacher_probs = F.softmax(teacher_logits.float() / temperature, dim=-1)
 token_kl = F.kl_div(student_log_probs, teacher_probs, reduction="none").sum(dim=-1)
 ```
 
-现已改为按 token 行分块的 `chunked KL`：每次只把 `C` 行 logits cast 到 fp32，并在自定义 autograd backward 中分块重算 `student_probs - teacher_probs`。默认 `C=256`，可用 `STAGE2_KL_CHUNK_TOKENS` 调整。这样不会再产生 full `[B,T,V]` 的 fp32 logits/概率/KL 临时量。
+现已改为按 token 行分块的 `chunked KL`：每次只把 `C` 行 logits cast 到 fp32，并在自定义 autograd backward 中分块重算 `student_probs - teacher_probs`。默认 `C=256`，可用 `STAGE2_KL_CHUNK_TOKENS` 调整。这样不会再产生 full `[B,T,V]` 的 fp32 logits/概率/KL 临时量；KL 分母也改为有效 token 数，即 per-token 平均。
 
 最低限度需要：
 
@@ -262,7 +262,8 @@ C=256 时，单份 float [C,V] ≈ 0.145 GiB
 
 - 默认 `STAGE2_KL_CHUNK_TOKENS=256`；
 - Stage2 与 batch probe 共用同一实现；
-- 目标函数不变，仍是完整 vocab 的 KL。
+- 目标函数不变，仍是完整 vocab 的 KL；
+- 分母使用 `attention_mask.sum()`，避免 KL 随序列长度放大。
 
 ### 9.2 第二优先：chunked logits / 避免 full-vocab logits
 
